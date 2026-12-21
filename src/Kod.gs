@@ -373,6 +373,20 @@ function flowii_() {
     return u;
   }
 
+  function unitId() {
+    var props = PropertiesService.getScriptProperties();
+    var u = props.getProperty('flowiiUnitId');
+    if (u) return u;
+    try {
+      var r = request('GET', '/units');
+      var list = (r && r.data) || [];
+      var pick = list.filter(function (x) { return /^ks\.?$/i.test(((x.attributes || {}).name || '').trim()); })[0] || list[0];
+      u = pick ? String(pick.id) : null;
+    } catch (e) { u = null; }
+    if (u) props.setProperty('flowiiUnitId', u);
+    return u;
+  }
+
   function documentCategories() {
     var r = request('GET', '/documentcategories', { query: { documentType: 7 } });
     return ((r && r.data) || []).filter(function (x) { return !(x.relationships && x.relationships.parent && x.relationships.parent.data); })
@@ -430,14 +444,24 @@ function flowii_() {
     if (x.numberingId) rel['numbering-sequence'] = { data: { type: 'numbering-sequence', id: String(x.numberingId) } };
     if (x.partnerId) rel.partner = { data: { type: 'partner', id: String(x.partnerId) } };
     if (x.categoryId) rel.category = { data: { type: 'document-category', id: String(x.categoryId) } };
-    rel.items = { data: [{ type: 'item', attributes: { name: x.itemName, quantity: 1, 'unit-price': x.amount, 'unit-price-type': x.priceWithVat ? 0 : 1, 'vat-rate': x.vatRate != null ? x.vatRate : 23 } }] };
+    var item = { type: 'item', attributes: { name: x.itemName, quantity: 1, 'unit-price': x.amount, 'unit-price-type': x.priceWithVat ? 0 : 1, 'vat-rate': x.vatRate != null ? x.vatRate : 23 } };
+    if (x.unitId) item.relationships = { 'unit-of-measure': { data: { type: 'unit-of-measure', id: String(x.unitId) } } };
+    rel.items = { data: [item] };
     if (x.orderId) rel['order-allocations'] = { data: [{ type: 'order-allocation', attributes: { proportion: 100 }, relationships: { order: { data: { type: 'order', id: String(x.orderId) } } } }] };
-    var r = request('POST', '/documents', { body: { data: { type: 'document', attributes: attributes, relationships: rel } } });
+    if (x.serialNr) attributes['serial-nr'] = String(x.serialNr).slice(0, 40);
+    var r;
+    try {
+      r = request('POST', '/documents', { body: { data: { type: 'document', attributes: attributes, relationships: rel } } });
+    } catch (e) {
+      if (!attributes['serial-nr'] || e.status !== 400 || !/serial/i.test(e.message)) throw e;
+      delete attributes['serial-nr'];
+      r = request('POST', '/documents', { body: { data: { type: 'document', attributes: attributes, relationships: rel } } });
+    }
     return { id: r && r.data && r.data.id ? String(r.data.id) : null, serial: r && r.data && r.data.attributes ? r.data.attributes['serial-nr'] : null };
   }
 
   return { request: request, companies: companies, companyId: companyId, orders: orders, expenseCategories: expenseCategories, currencyId: currencyId, createExpense: createExpense,
-    companyDataId: companyDataId, selfUserId: selfUserId, documentCategories: documentCategories, numberingSequence: numberingSequence, findPartner: findPartner, createPartner: createPartner, partnerInvoices: partnerInvoices, createInvoice: createInvoice };
+    companyDataId: companyDataId, selfUserId: selfUserId, unitId: unitId, documentCategories: documentCategories, numberingSequence: numberingSequence, findPartner: findPartner, createPartner: createPartner, partnerInvoices: partnerInvoices, createInvoice: createInvoice };
 }
 
 function lookups_(force) {
@@ -835,8 +859,14 @@ function submit_(p) {
         categoryId: docCategoryId_(d.category, f), orderId: orderId,
         itemName: ([d.description, d.document_number ? 'faktúra č. ' + d.document_number : null].filter(Boolean).join(', ') || 'Prijatá faktúra').slice(0, 200),
         amount: total != null ? total : base, priceWithVat: total != null, vatRate: rate,
+        unitId: f.unitId(), serialNr: d.document_number || null,
       });
       flowiiId = inv.id; extra.serial = inv.serial;
+      // Kontrola: FLOWii občas položku neprijme a faktúra má 0 €
+      if (partnerId && total) {
+        var check = f.partnerInvoices(partnerId).filter(function (a) { return Math.abs(Number(a['taxed-gross-amount']) - total) < 0.01; });
+        if (!check.length) extra.amountWarning = 'Pozor: FLOWii faktúru vytvoril, ale suma sa v nej neukazuje. Skontrolujte ju vo FLOWii (Prijaté faktúry).';
+      }
     } else {
       flowiiId = f.createExpense({
         date: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'),
@@ -861,7 +891,7 @@ function submit_(p) {
     status: 'odoslane', sentAt: new Date().toISOString(), flowiiId: flowiiId, driveUrl: driveUrl, drivePath: drivePath, fileError: fileError,
     final: d, kind: target, supplier: d.supplier_name, category: d.category, orderId: orderId, orderName: order ? order.name : null, description: d.description, total: total, issueDate: d.issue_date || null, categoryMissing: !catId,
   });
-  return { ok: true, kind: target, serial: extra.serial || null, partnerCreated: !!extra.partnerCreated, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: target === 'vydavok' && !catId, orderName: order ? order.name : null };
+  return { ok: true, kind: target, serial: extra.serial || null, partnerCreated: !!extra.partnerCreated, duplicateWarning: extra.amountWarning || null, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: target === 'vydavok' && !catId, orderName: order ? order.name : null };
 }
 
 // ---------------------------------------------------------------- Google Drive
