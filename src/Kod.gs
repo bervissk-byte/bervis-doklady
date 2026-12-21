@@ -1,0 +1,674 @@
+/**
+ * BERVIS Doklady → FLOWii  (Google Apps Script)
+ *
+ * Celý server aplikácie: rozpozná doklad (Claude), zapíše výdavok do FLOWii,
+ * fotku uloží do Google Drive (Doklady/rok/mesiac/zákazka) a vedie históriu v tabuľke.
+ * Heslá a kľúče sa zadávajú v aplikácii (⚙️ Nastavenia) a ukladajú sa do
+ * vlastností skriptu vo vašom Google účte. V tomto kóde nie sú žiadne heslá.
+ */
+
+var MODEL = 'claude-opus-5-5';
+var ROOT_FOLDER = 'Doklady';
+var CATEGORIES = { material: 'Materiál', rezia: 'Réžia', mzdy: 'Mzdy' };
+var SECRET_FIELDS = ['flowiiApiKey', 'flowiiPassword', 'anthropicApiKey', 'appPin'];
+var PLAIN_FIELDS = ['flowiiUser', 'flowiiCompanyId', 'rules', 'categoryMap'];
+var FLOWII_BASE = 'https://api.flowii.com';
+var JSONAPI = 'application/vnd.api+json';
+
+// ---------------------------------------------------------------- vstupy
+
+/** Webová stránka aplikácie (mobil aj hromadné nahratie). */
+function doGet(e) {
+  var page = (e && e.parameter && e.parameter.page) === 'hromadne' ? 'Hromadne' : 'Index';
+  var t = HtmlService.createTemplateFromFile(page);
+  t.appUrl = ScriptApp.getService().getUrl();
+  return t.evaluate()
+    .setTitle(page === 'Hromadne' ? 'Doklady · hromadné nahratie' : 'BERVIS Doklady')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
+    .setFaviconUrl('https://www.bervis.sk/favicon.ico');
+}
+
+/** API pre stránku hostenú mimo Google (fetch POST, text/plain). */
+function doPost(e) {
+  var out;
+  try {
+    var req = JSON.parse(e.postData.contents);
+    out = api(req.action, req.payload || {}, req.pin || '');
+  } catch (err) {
+    out = { ok: false, error: String(err && err.message || err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** Volanie zo stránky servírovanej týmto skriptom (google.script.run). */
+function api(action, payload, pin) {
+  try {
+    var handler = ACTIONS[action];
+    if (!handler) return { ok: false, error: 'Neznáma akcia' };
+    if (action !== 'status') {
+      var p = checkPin_(pin, action === 'saveSettings' ? payload : null);
+      if (p) return p;
+    }
+    return { ok: true, data: handler(payload || {}) };
+  } catch (err) {
+    console.error(action, err && err.stack || err);
+    return { ok: false, error: String(err && err.message || err) };
+  }
+}
+
+var ACTIONS = {
+  status: function () {
+    var c = cfg_();
+    return {
+      pinRequired: true,
+      pinSet: !!c.appPin,
+      flowiiReady: !!(c.flowiiApiKey && c.flowiiUser && c.flowiiPassword),
+      aiReady: !!c.anthropicApiKey,
+    };
+  },
+  getSettings: function () { return publicCfg_(cfg_()); },
+  saveSettings: function (body) {
+    var props = PropertiesService.getScriptProperties();
+    SECRET_FIELDS.concat(PLAIN_FIELDS).forEach(function (k) {
+      if (!(k in body)) return;
+      var v = body[k];
+      if (k === 'categoryMap') { props.setProperty(k, JSON.stringify(v || {})); return; }
+      v = typeof v === 'string' ? v.trim() : v;
+      if (SECRET_FIELDS.indexOf(k) >= 0 && !v) return; // prázdne = nemeniť
+      if (k === 'appPin') v = hashPin_(v);
+      props.setProperty(k, v == null ? '' : String(v));
+    });
+    CacheService.getScriptCache().removeAll(['flowii_token', 'flowii_lookups', 'flowii_company']);
+    return publicCfg_(cfg_());
+  },
+  test: function () {
+    var f = flowii_();
+    var companies = f.companies();
+    var l = lookups_(true);
+    var mapped = {};
+    Object.keys(CATEGORIES).forEach(function (k) { mapped[k] = categoryId_(k, l.categories); });
+    return { companies: companies, companyId: f.companyId(), orders: l.orders.length, categories: l.categories || [], categoriesLoaded: l.categories !== null, mapped: mapped };
+  },
+  testDrive: function () {
+    var f = rootFolder_();
+    return { ok: true, url: f.getUrl() };
+  },
+  lookups: function (p) {
+    var l = lookups_(p && p.refresh);
+    return { orders: l.orders, categories: CATEGORIES };
+  },
+  analyze: function (p) { return analyze_(p); },
+  voice: function (p) { return voice_(p); },
+  submit: function (p) { return submit_(p); },
+  history: function () {
+    return history_().slice(0, 100).map(function (h) {
+      return { id: h.id, createdAt: h.createdAt, status: h.status, supplier: h.supplier, category: h.category, orderName: h.orderName, total: h.total, driveUrl: h.driveUrl || null };
+    });
+  },
+};
+
+// ---------------------------------------------------------------- nastavenia a PIN
+
+function cfg_() {
+  var p = PropertiesService.getScriptProperties().getProperties();
+  var map = {};
+  try { map = JSON.parse(p.categoryMap || '{}'); } catch (e) { map = {}; }
+  p.categoryMap = map;
+  p.rules = p.rules || '';
+  return p;
+}
+
+function publicCfg_(c) {
+  var out = {};
+  SECRET_FIELDS.forEach(function (k) { out[k] = c[k] ? 'nastavené ••••' : ''; });
+  out.flowiiUser = c.flowiiUser || '';
+  out.flowiiCompanyId = c.flowiiCompanyId || '';
+  out.rules = c.rules || '';
+  out.categoryMap = c.categoryMap || {};
+  return out;
+}
+
+function hashPin_(pin) {
+  var salt = PropertiesService.getScriptProperties().getProperty('pinSalt');
+  if (!salt) { salt = Utilities.getUuid(); PropertiesService.getScriptProperties().setProperty('pinSalt', salt); }
+  var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + ':' + pin, Utilities.Charset.UTF_8);
+  return 'sha256:' + Utilities.base64Encode(d);
+}
+
+/** Vráti null, ak je PIN v poriadku; inak chybovú odpoveď. Pri prvom spustení sa PIN dá nastaviť. */
+function checkPin_(pin, settingsBody) {
+  var c = cfg_();
+  if (!c.appPin) {
+    // Prvé spustenie: kým nie je PIN, dá sa iba nastaviť PIN (nič iné).
+    if (settingsBody && settingsBody.appPin && String(settingsBody.appPin).trim().length >= 4) return null;
+    return { ok: false, needSetup: true, error: 'Najprv nastavte PIN (aspoň 4 číslice).' };
+  }
+  var cache = CacheService.getScriptCache();
+  var fails = Number(cache.get('pin_fails') || 0);
+  if (fails >= 8) return { ok: false, error: 'Priveľa nesprávnych pokusov. Skúste o 10 minút.' };
+  if (pin && hashPin_(String(pin)) === c.appPin) return null;
+  cache.put('pin_fails', String(fails + 1), 600);
+  return { ok: false, needPin: true, error: 'Nesprávny PIN' };
+}
+
+// ---------------------------------------------------------------- FLOWii
+
+function flowii_() {
+  var c = cfg_();
+  if (!c.flowiiApiKey || !c.flowiiUser || !c.flowiiPassword) throw new Error('FLOWii nie je nastavené. Otvorte ⚙️ Nastavenia.');
+  var cache = CacheService.getScriptCache();
+
+  function token(force) {
+    var t = !force && cache.get('flowii_token');
+    if (t) return t;
+    var res = UrlFetchApp.fetch(FLOWII_BASE + '/token', {
+      method: 'post',
+      headers: { 'Api-Key': c.flowiiApiKey },
+      payload: { grant_type: 'password', username: c.flowiiUser, password: c.flowiiPassword },
+      muteHttpExceptions: true,
+    });
+    if (res.getResponseCode() >= 300) throw new Error('Prihlásenie do FLOWii zlyhalo (' + res.getResponseCode() + '). Skontrolujte API kľúč, e-mail a heslo.');
+    var d = JSON.parse(res.getContentText());
+    var ttl = Math.max(30, Math.min(21600, Number(d.expires_in || 300) - 30));
+    cache.put('flowii_token', d.access_token, ttl);
+    return d.access_token;
+  }
+
+  function request(method, path, opt) {
+    opt = opt || {};
+    var needsCompany = opt.needsCompany !== false;
+    var q = opt.query || {};
+    if (needsCompany) q.companyId = companyId();
+    var qs = Object.keys(q).filter(function (k) { return q[k] !== null && q[k] !== undefined; })
+      .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(q[k]); }).join('&');
+    var url = FLOWII_BASE + path + (qs ? '?' + qs : '');
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var params = {
+        method: method.toLowerCase(),
+        headers: { 'Api-Key': c.flowiiApiKey, Authorization: 'Bearer ' + token(attempt > 0), Accept: JSONAPI },
+        muteHttpExceptions: true,
+      };
+      if (opt.body) { params.contentType = JSONAPI; params.payload = JSON.stringify(opt.body); }
+      var res = UrlFetchApp.fetch(url, params);
+      var code = res.getResponseCode();
+      if (code === 401 && attempt === 0) continue;
+      var text = res.getContentText();
+      if (code >= 300) {
+        var e = new Error('FLOWii ' + method + ' ' + path + ' vrátil chybu ' + code + (text ? ': ' + text.slice(0, 300) : ''));
+        e.status = code;
+        throw e;
+      }
+      return text ? JSON.parse(text) : null;
+    }
+  }
+
+  function companies() {
+    var r = request('GET', '/companies', { needsCompany: false });
+    return ((r && r.data) || []).map(function (x) {
+      var a = x.attributes || {};
+      return { id: Number(x.id), name: a.name || a['company-name'] || ('Firma ' + x.id) };
+    });
+  }
+
+  function companyId() {
+    if (c.flowiiCompanyId) return Number(c.flowiiCompanyId);
+    var cached = cache.get('flowii_company');
+    if (cached) return Number(cached);
+    var list = companies();
+    if (!list.length) throw new Error('Účet nemá prístup k žiadnej firme vo FLOWii');
+    cache.put('flowii_company', String(list[0].id), 21600);
+    return list[0].id;
+  }
+
+  function listAll(path, query) {
+    var data = [], included = [];
+    for (var page = 0; page < 20; page++) {
+      var q = {}; Object.keys(query || {}).forEach(function (k) { q[k] = query[k]; });
+      q['page[number]'] = page;
+      var r = request('GET', path, { query: q });
+      var d = (r && r.data) || [];
+      data = data.concat(d);
+      included = included.concat((r && r.included) || []);
+      if (!d.length || !(r.links && r.links.next)) break;
+    }
+    return { data: data, included: included };
+  }
+
+  function orders() {
+    var all = listAll('/orders', {});
+    function inc(type, id) {
+      for (var i = 0; i < all.included.length; i++) if (all.included[i].type === type && String(all.included[i].id) === String(id)) return all.included[i];
+      return null;
+    }
+    return all.data.map(function (o) {
+      var rel = o.relationships || {};
+      var st = rel.state && rel.state.data ? inc('order-state', rel.state.data.id) : null;
+      var pa = rel.partner && rel.partner.data ? inc('partner', rel.partner.data.id) : null;
+      return {
+        id: String(o.id),
+        name: (o.attributes && o.attributes.name) || ('Zákazka ' + o.id),
+        partner: pa && pa.attributes ? pa.attributes.name || null : null,
+        state: st && st.attributes ? st.attributes.name || null : null,
+        stateType: st && st.attributes && st.attributes.type != null ? st.attributes.type : null,
+      };
+    }).filter(function (o) { return o.stateType !== 4; }); // 4 = zrušená
+  }
+
+  // /cashflowcategories nie je v zozname dokumentácie, FLOWii ho však používa v odkazoch.
+  function expenseCategories() {
+    try {
+      var r = request('GET', '/cashflowcategories', { query: { type: 2 } });
+      return ((r && r.data) || []).map(function (x) {
+        var a = x.attributes || {};
+        return { id: String(x.id), name: a.name || ('Kategória ' + x.id), type: a.type != null ? a.type : null };
+      }).filter(function (x) { return x.type === null || x.type === 2; });
+    } catch (e) { return null; }
+  }
+
+  function currencyId(code) {
+    try {
+      var r = request('GET', '/currencies', { needsCompany: false });
+      var list = (r && r.data) || [];
+      for (var i = 0; i < list.length; i++) if (String((list[i].attributes || {})['alpha-code'] || '').toUpperCase() === code) return String(list[i].id);
+    } catch (e) {}
+    return null;
+  }
+
+  function createExpense(x) {
+    var cid = companyId();
+    var attributes = {
+      'company-id': cid,
+      type: 2,
+      'created-date': x.date ? x.date + 'T00:00:00' : undefined,
+      'payment-date': x.paid && x.date ? x.date + 'T00:00:00' : undefined,
+      'due-date': !x.paid && x.dueDate ? x.dueDate + 'T00:00:00' : undefined,
+      amount: x.amount != null ? x.amount : undefined,
+      'taxed-amount': x.taxedAmount != null ? x.taxedAmount : undefined,
+      'vat-rate': x.vatRate != null ? x.vatRate : undefined,
+      purpose: x.purpose,
+      note: x.note,
+    };
+    Object.keys(attributes).forEach(function (k) { if (attributes[k] === undefined) delete attributes[k]; });
+    var relationships = {};
+    if (x.currencyId) relationships.currency = { data: { type: 'currency', id: String(x.currencyId) } };
+    if (x.categoryId) relationships.category = { data: { type: 'cash-flow-category', id: String(x.categoryId) } };
+    if (x.orderId) relationships['order-allocations'] = { data: [{ type: 'order-allocation', attributes: { proportion: 100 }, relationships: { order: { data: { type: 'order', id: String(x.orderId) } } } }] };
+    var r = request('POST', '/cashflow', { body: { data: { type: 'cash-flow', attributes: attributes, relationships: relationships } } });
+    return r && r.data && r.data.id ? String(r.data.id) : null;
+  }
+
+  return { companies: companies, companyId: companyId, orders: orders, expenseCategories: expenseCategories, currencyId: currencyId, createExpense: createExpense };
+}
+
+function lookups_(force) {
+  var cache = CacheService.getScriptCache();
+  if (!force) {
+    var hit = cache.get('flowii_lookups');
+    if (hit) return JSON.parse(hit);
+  }
+  var c = cfg_();
+  if (!c.flowiiApiKey || !c.flowiiUser || !c.flowiiPassword) return { orders: [], categories: [], currencyId: null };
+  var f = flowii_();
+  var l = { orders: f.orders(), categories: f.expenseCategories(), currencyId: f.currencyId('EUR') };
+  var s = JSON.stringify(l);
+  if (s.length < 95000) cache.put('flowii_lookups', s, 300);
+  return l;
+}
+
+function norm_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+
+function categoryId_(key, categories) {
+  var c = cfg_();
+  if (c.categoryMap && c.categoryMap[key]) return c.categoryMap[key];
+  var pattern = { material: /materi/, rezia: /rezi/, mzdy: /mzd|vypla/ }[key];
+  var list = categories || [];
+  for (var i = 0; i < list.length; i++) if (pattern && pattern.test(norm_(list[i].name))) return list[i].id;
+  return null;
+}
+
+// ---------------------------------------------------------------- Claude
+
+function claude_(content, schema, system, maxTokens) {
+  var c = cfg_();
+  var body = {
+    model: MODEL,
+    max_tokens: maxTokens || 8000,
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: schema } },
+    fallbacks: 'default',
+    messages: [{ role: 'user', content: content }],
+  };
+  if (system) body.system = system;
+  var res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-api-key': c.anthropicApiKey, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01' },
+    payload: JSON.stringify(body),
+    muteHttpExceptions: true,
+  });
+  var code = res.getResponseCode();
+  var text = res.getContentText();
+  if (code >= 300) {
+    var msg = text;
+    try { msg = JSON.parse(text).error.message; } catch (e) {}
+    throw new Error('Rozpoznávanie (Claude) zlyhalo: ' + code + ' ' + String(msg).slice(0, 200));
+  }
+  var r = JSON.parse(text);
+  if (r.stop_reason === 'refusal') throw new Error('Rozpoznanie bolo odmietnuté. Vyplňte údaje ručne.');
+  var t = (r.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+  try { return JSON.parse(t); } catch (e) { throw new Error('Doklad sa nepodarilo prečítať. Skúste lepšiu fotku.'); }
+}
+
+function nullable_(type, description) {
+  var s = { type: [type, 'null'] };
+  if (description) s.description = description;
+  return s;
+}
+
+var EXTRACTION_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    doc_type: { type: 'string', enum: ['faktura', 'blocek', 'mzdy', 'ine'], description: 'faktura = faktúra, blocek = pokladničný doklad / eKasa, mzdy = výplatná páska alebo odvody' },
+    supplier_name: nullable_('string'),
+    supplier_ico: nullable_('string'),
+    document_number: nullable_('string'),
+    variable_symbol: nullable_('string'),
+    issue_date: nullable_('string', 'YYYY-MM-DD'),
+    due_date: nullable_('string', 'YYYY-MM-DD'),
+    paid: { type: 'boolean', description: 'true pre bloček alebo už uhradený doklad' },
+    total_with_vat: nullable_('number'),
+    total_without_vat: nullable_('number'),
+    vat_amount: nullable_('number'),
+    main_vat_rate: nullable_('number', 'hlavná sadzba DPH v %, napr. 23'),
+    currency: { type: 'string', description: 'napr. EUR' },
+    description: { type: 'string', description: 'krátko čo sa kúpilo, max 80 znakov, po slovensky' },
+    category: { type: 'string', enum: ['material', 'rezia', 'mzdy'] },
+    order_id: nullable_('string', 'ID zákazky zo zoznamu alebo null'),
+    order_candidates: { type: 'array', items: { type: 'string' }, description: 'ID max 3 najpravdepodobnejších zákaziek zo zoznamu, od najlepšej; aj keď si nie si istý' },
+    reason: { type: 'string', description: 'jedna veta prečo táto kategória a zákazka' },
+    confidence: { type: 'string', enum: ['vysoka', 'stredna', 'nizka'] },
+  },
+  required: ['doc_type', 'supplier_name', 'supplier_ico', 'document_number', 'variable_symbol', 'issue_date', 'due_date', 'paid', 'total_with_vat', 'total_without_vat', 'vat_amount', 'main_vat_rate', 'currency', 'description', 'category', 'order_id', 'order_candidates', 'reason', 'confidence'],
+};
+
+var VOICE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    category: { type: 'string', enum: ['', 'material', 'rezia', 'mzdy'], description: 'prázdne, ak sa nemení' },
+    order_id: nullable_('string', 'ID zákazky, "none" ak používateľ chce bez zákazky, inak null'),
+    total_with_vat: nullable_('number'),
+    note: nullable_('string'),
+    action: { type: 'string', enum: ['', 'odoslat', 'zrusit', 'odfotit'], description: 'prázdne, ak žiadna akcia' },
+    reply: { type: 'string', description: 'krátka odpoveď po slovensky, čo sa zmenilo' },
+  },
+  required: ['category', 'order_id', 'total_with_vat', 'note', 'action', 'reply'],
+};
+
+var SYSTEM_PROMPT = 'Si účtovný asistent slovenskej stavebnej firmy (zatepľovanie domov). Z fotky alebo skenu daňového dokladu vyčítaš údaje a zatriedíš výdavok.\n' +
+  'Kategórie:\n' +
+  '- material: materiál a tovar spotrebovaný na zákazkách (polystyrén, minerálna vlna, lepidlá, omietky, hmoždinky, sieťky, stavebniny, farby, spojovací materiál...)\n' +
+  '- rezia: prevádzkové náklady firmy (palivo, servis áut, telefón, internet, nájom, energie, kancelária, softvér, poistenie, náradie, stravovanie, poplatky)\n' +
+  '- mzdy: výplaty, výplatné pásky, odvody do poisťovní, dohody, cestovné náhrady zamestnancov\n' +
+  'Zákazku priraď len vtedy, keď to z dokladu alebo z doterajších rozhodnutí rozumne vyplýva (adresa dodania, meno klienta, poznámka, rovnaký dodávateľ ako predtým). Inak order_id = null.\n' +
+  'Dátumy vráť ako YYYY-MM-DD. Sumy ako čísla s bodkou. Ak údaj nevidno, daj null. Nevymýšľaj si.';
+
+function ordersText_(orders) {
+  if (!orders.length) return '(žiadne zákazky)';
+  return orders.map(function (o) { return '- id=' + o.id + ': ' + o.name + (o.partner ? ' (klient: ' + o.partner + ')' : '') + (o.state ? ' [' + o.state + ']' : ''); }).join('\n');
+}
+
+function historyText_(history) {
+  var items = history.filter(function (h) { return h.status === 'odoslane' && h.supplier; }).slice(0, 40);
+  if (!items.length) return '(zatiaľ žiadne)';
+  return items.map(function (h) {
+    return '- ' + h.supplier + ': ' + (CATEGORIES[h.category] || h.category) + (h.orderName ? ', zákazka "' + h.orderName + '"' : ', bez zákazky') + (h.description ? ' (' + h.description + ')' : '');
+  }).join('\n');
+}
+
+// ---------------------------------------------------------------- hlavné kroky
+
+function analyze_(p) {
+  var mediaType = p.mediaType || '';
+  if (!p.fileBase64 || !/^(image\/(jpeg|png|webp|gif)|application\/pdf)$/.test(mediaType)) throw new Error('Pošlite fotku (JPG/PNG) alebo PDF.');
+  var c = cfg_();
+  var id = Utilities.getUuid();
+  var ext = mediaType === 'application/pdf' ? 'pdf' : mediaType.split('/')[1].replace('jpeg', 'jpg');
+
+  // Fotka sa hneď uloží do Google Drive (priečinok _rozpracovane), po odoslaní sa presunie.
+  var tmp = subFolder_(rootFolder_(), '_rozpracovane');
+  var file = tmp.createFile(Utilities.newBlob(Utilities.base64Decode(p.fileBase64), mediaType, id + '.' + ext));
+
+  var l = lookups_(false);
+  var history = history_();
+  var extraction;
+  if (c.anthropicApiKey) {
+    var block = mediaType === 'application/pdf'
+      ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: p.fileBase64 } }
+      : { type: 'image', source: { type: 'base64', media_type: mediaType, data: p.fileBase64 } };
+    var text = 'Zákazky vo FLOWii:\n' + ordersText_(l.orders) + '\n\nDoterajšie rozhodnutia používateľa (uč sa z nich):\n' + historyText_(history) + '\n\n' +
+      (c.rules ? 'Pravidlá od používateľa:\n' + c.rules + '\n\n' : '') +
+      'Dnešný dátum: ' + Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd') + '. Vyčítaj doklad a zatrieď ho.';
+    extraction = claude_([block, { type: 'text', text: text }], EXTRACTION_SCHEMA, SYSTEM_PROMPT, 8000);
+    var ids = {}; l.orders.forEach(function (o) { ids[o.id] = true; });
+    if (extraction.order_id && !ids[extraction.order_id]) extraction.order_id = null;
+    var seen = {};
+    extraction.order_candidates = [extraction.order_id].concat(extraction.order_candidates || [])
+      .filter(function (x) { if (!x || !ids[x] || seen[x]) return false; seen[x] = true; return true; }).slice(0, 3);
+  } else {
+    extraction = { doc_type: 'ine', supplier_name: null, total_with_vat: null, category: 'material', order_id: null, order_candidates: [], paid: true, currency: 'EUR', description: '', reason: 'Rozpoznávanie nie je zapnuté (chýba kľúč Anthropic v Nastaveniach).', confidence: 'nizka' };
+  }
+
+  var n = function (x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]/g, ''); };
+  var dup = null;
+  if (extraction.total_with_vat != null) {
+    for (var i = 0; i < history.length; i++) {
+      var h = history[i];
+      if (h.status === 'odoslane' && Number(h.total) === Number(extraction.total_with_vat) && (h.issueDate || null) === (extraction.issue_date || null) && n(h.supplier) === n(extraction.supplier_name)) { dup = h; break; }
+    }
+  }
+  addHistory_({ id: id, createdAt: new Date().toISOString(), status: 'rozpracovane', fileId: file.getId(), mediaType: mediaType, ext: ext, extraction: extraction, supplier: extraction.supplier_name, category: extraction.category, description: extraction.description, total: extraction.total_with_vat, issueDate: extraction.issue_date || null });
+  return { id: id, extraction: extraction, duplicate: dup ? { id: dup.id, sentAt: dup.sentAt, orderName: dup.orderName } : null };
+}
+
+function voice_(p) {
+  var text = String(p.text || '').trim();
+  if (!text) throw new Error('Prázdny pokyn');
+  var draft = p.draft || {};
+  var l = lookups_(false);
+  var c = cfg_();
+  if (!c.anthropicApiKey) return voiceLocal_(text, l.orders);
+  var prompt = 'Používateľ v mobilnej aplikácii na doklady povedal: "' + text.replace(/"/g, "'") + '"\n' +
+    'Aktuálny doklad: kategória=' + (draft.category || '-') + ', zákazka id=' + (draft.order_id || '-') + ', suma s DPH=' + (draft.total_with_vat != null ? draft.total_with_vat : '-') + ', dodávateľ=' + (draft.supplier_name || '-') + '.\n' +
+    'Zákazky:\n' + ordersText_(l.orders) + '\n' +
+    'Kategórie: material (materiál), rezia (réžia), mzdy (mzdy).\n' +
+    'Vráť iba to, čo chce zmeniť (ostatné null). "odošli/potvrď/ulož" = action odoslat, "zruš/zahoď" = zrusit, "odfoť/ďalší" = odfotit.';
+  var r = claude_(prompt, VOICE_SCHEMA, null, 2000);
+  if (r.order_id && r.order_id !== 'none' && !l.orders.some(function (o) { return o.id === r.order_id; })) r.order_id = null;
+  return r;
+}
+
+function voiceLocal_(text, orders) {
+  var t = norm_(text);
+  var p = { category: null, order_id: null, total_with_vat: null, note: null, action: null, reply: 'Upravené.' };
+  if (/materi/.test(t)) p.category = 'material'; else if (/rezi/.test(t)) p.category = 'rezia'; else if (/mzd|vypla/.test(t)) p.category = 'mzdy';
+  if (/odosl|potvrd|uloz/.test(t)) p.action = 'odoslat';
+  if (/zrus|zahod/.test(t)) p.action = 'zrusit';
+  if (/bez zakazk/.test(t)) p.order_id = 'none';
+  else {
+    var best = null, bestScore = 0;
+    orders.forEach(function (o) {
+      var words = norm_(o.name + ' ' + (o.partner || '')).split(/[^a-z0-9]+/).filter(function (w) { return w.length > 2; });
+      var score = words.filter(function (w) { return t.indexOf(w) >= 0; }).length;
+      if (score > bestScore) { best = o; bestScore = score; }
+    });
+    if (best) p.order_id = best.id;
+  }
+  var m = t.match(/(\d+[.,]?\d*)\s*(eur|e\b|€)/);
+  if (m) p.total_with_vat = Number(m[1].replace(',', '.'));
+  return p;
+}
+
+function submit_(p) {
+  var lock = LockService.getScriptLock();
+  var entry = findHistory_(p.id);
+  if (!entry) throw new Error('Doklad sa nenašiel');
+  if (entry.status === 'odoslane') return { ok: true, already: true, flowiiId: entry.flowiiId, orderName: entry.orderName };
+  var f = flowii_();
+  var l = lookups_(false);
+  var d = {};
+  Object.keys(entry.extraction || {}).forEach(function (k) { d[k] = entry.extraction[k]; });
+  Object.keys(p.draft || {}).forEach(function (k) { d[k] = p.draft[k]; });
+  var orderId = d.order_id && d.order_id !== 'none' ? String(d.order_id) : null;
+  var order = null;
+  l.orders.forEach(function (o) { if (o.id === orderId) order = o; });
+  var catId = categoryId_(d.category, l.categories);
+
+  var total = d.total_with_vat != null && d.total_with_vat !== '' ? Number(d.total_with_vat) : null;
+  var base = d.total_without_vat != null ? Number(d.total_without_vat) : null;
+  var rate = d.main_vat_rate != null ? Number(d.main_vat_rate) : null;
+  if (base == null && total != null) base = rate != null ? Math.round((total / (1 + rate / 100)) * 100) / 100 : total;
+
+  var docLabel = { faktura: 'Faktúra', blocek: 'Bloček', mzdy: 'Mzdy', ine: 'Doklad' }[d.doc_type] || 'Doklad';
+  var purpose = [docLabel, d.document_number, d.supplier_name].filter(Boolean).join(' ').slice(0, 250) || 'Doklad z mobilu';
+  var note = [d.description, d.supplier_ico ? 'IČO: ' + d.supplier_ico : null, d.variable_symbol ? 'VS: ' + d.variable_symbol : null,
+    'Kategória: ' + (CATEGORIES[d.category] || d.category), d.note || null, 'Zapísané aplikáciou Doklady'].filter(Boolean).join(' | ');
+
+  // Zámok bráni dvojitému zápisu pri rýchlom dvojkliku
+  lock.waitLock(30000);
+  try {
+    entry = findHistory_(p.id);
+    if (entry.status === 'odoslane') return { ok: true, already: true, flowiiId: entry.flowiiId, orderName: entry.orderName };
+    updateHistory_(p.id, { status: 'odosiela_sa' });
+  } finally { lock.releaseLock(); }
+
+  var flowiiId;
+  try {
+    flowiiId = f.createExpense({
+      date: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'),
+      dueDate: d.due_date, paid: d.doc_type === 'blocek' || d.paid,
+      amount: base, taxedAmount: total, vatRate: rate, purpose: purpose, note: note,
+      categoryId: catId, orderId: orderId, currencyId: l.currencyId,
+    });
+  } catch (e) {
+    updateHistory_(p.id, { status: 'rozpracovane' });
+    throw e;
+  }
+
+  // Fotka sa NEUKLADÁ do FLOWii, presunie sa v Google Drive do Doklady/rok/mesiac/zákazka
+  var driveUrl = null, drivePath = null, fileError = null;
+  try {
+    var r = archive_(entry, d, order, purpose);
+    driveUrl = r.url; drivePath = r.path;
+  } catch (e) { fileError = String(e.message || e); }
+
+  updateHistory_(p.id, {
+    status: 'odoslane', sentAt: new Date().toISOString(), flowiiId: flowiiId, driveUrl: driveUrl, drivePath: drivePath, fileError: fileError,
+    final: d, supplier: d.supplier_name, category: d.category, orderId: orderId, orderName: order ? order.name : null, description: d.description, total: total, issueDate: d.issue_date || null, categoryMissing: !catId,
+  });
+  return { ok: true, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: !catId, orderName: order ? order.name : null };
+}
+
+// ---------------------------------------------------------------- Google Drive
+
+function rootFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('rootFolderId');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) {} }
+  var f = subFolder_(DriveApp.getRootFolder(), ROOT_FOLDER);
+  props.setProperty('rootFolderId', f.getId());
+  return f;
+}
+
+function subFolder_(parent, name) {
+  var it = parent.getFoldersByName(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+
+function archive_(entry, d, order, purpose) {
+  var clean = function (s) { return String(s || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60); };
+  var day = d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd');
+  var parts = day.split('-');
+  var folderName = order ? clean(order.name) : (CATEGORIES[d.category] || 'Ostatné') + ' (bez zákazky)';
+  var amount = d.total_with_vat != null ? Number(d.total_with_vat).toFixed(2) + 'EUR' : '';
+  var base = [day, clean(d.supplier_name) || 'doklad', amount].filter(Boolean).join('_').replace(/ /g, '-');
+  var folder = rootFolder_();
+  [parts[0] || 'nezaradene', parts[1] || '00', folderName].forEach(function (n) { folder = subFolder_(folder, n); });
+  var file = DriveApp.getFileById(entry.fileId);
+  file.setName(base + '.' + entry.ext);
+  if (purpose) file.setDescription(String(purpose).slice(0, 500));
+  file.moveTo(folder);
+  return { url: file.getUrl(), path: [ROOT_FOLDER, parts[0], parts[1], folderName, base + '.' + entry.ext].join('/') };
+}
+
+// ---------------------------------------------------------------- história (Google tabuľka)
+
+var HISTORY_HEADERS = ['id', 'vytvorené', 'stav', 'dodávateľ', 'dátum dokladu', 'suma s DPH', 'kategória', 'zákazka', 'FLOWii ID', 'fotka', 'údaje (JSON)'];
+
+function sheet_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('historySheetId');
+  if (id) { try { return SpreadsheetApp.openById(id).getSheets()[0]; } catch (e) {} }
+  var ss = SpreadsheetApp.create('Doklady – história');
+  DriveApp.getFileById(ss.getId()).moveTo(rootFolder_());
+  var sh = ss.getSheets()[0];
+  sh.setName('Doklady');
+  sh.getRange(1, 1, 1, HISTORY_HEADERS.length).setValues([HISTORY_HEADERS]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  props.setProperty('historySheetId', ss.getId());
+  return sh;
+}
+
+function rowOf_(h) {
+  return [h.id, h.createdAt, h.status, h.supplier || '', h.issueDate || '', h.total != null ? h.total : '', CATEGORIES[h.category] || h.category || '', h.orderName || '', h.flowiiId || '', h.driveUrl || '', JSON.stringify(h)];
+}
+
+/** Všetky záznamy, najnovšie prvé (najviac posledných 2000). */
+function history_() {
+  var sh = sheet_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var from = Math.max(2, last - 1999);
+  var vals = sh.getRange(from, 11, last - from + 1, 1).getValues();
+  var out = [];
+  for (var i = vals.length - 1; i >= 0; i--) { try { out.push(JSON.parse(vals[i][0])); } catch (e) {} }
+  return out;
+}
+
+function findHistory_(id) {
+  var sh = sheet_();
+  var f = sh.getRange('A:A').createTextFinder(String(id)).matchEntireCell(true).findNext();
+  if (!f) return null;
+  return JSON.parse(sh.getRange(f.getRow(), 11).getValue());
+}
+
+function addHistory_(h) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { sheet_().appendRow(rowOf_(h)); } finally { lock.releaseLock(); }
+}
+
+function updateHistory_(id, patch) {
+  var lock = LockService.getScriptLock();
+  var hadLock = lock.hasLock();
+  if (!hadLock) lock.waitLock(30000);
+  try {
+    var sh = sheet_();
+    var f = sh.getRange('A:A').createTextFinder(String(id)).matchEntireCell(true).findNext();
+    if (!f) return null;
+    var h = JSON.parse(sh.getRange(f.getRow(), 11).getValue());
+    Object.keys(patch).forEach(function (k) { h[k] = patch[k]; });
+    sh.getRange(f.getRow(), 1, 1, HISTORY_HEADERS.length).setValues([rowOf_(h)]);
+    return h;
+  } finally { if (!hadLock) lock.releaseLock(); }
+}
+
+/** Spustite raz ručne v editore (▶ Spustiť), aby Google vypýtal povolenia. */
+function nastavenie() {
+  var f = rootFolder_();
+  sheet_();
+  UrlFetchApp.fetch('https://api.anthropic.com', { muteHttpExceptions: true });
+  console.log('Hotovo. Priečinok: ' + f.getUrl());
+}
+
+function include_(name) { return HtmlService.createHtmlOutputFromFile(name).getContent(); }

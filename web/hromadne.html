@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="sk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Hromadné nahratie dokladov → FLOWii</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700;800&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="desk" data-app-url="">
+  <header>
+    <a id="homeLink" class="link" href="./" target="_top"><img class="logo" src="logo-bervis.png" alt="BERVIS" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'BERVIS'}))"><span class="app-name">Doklady · hromadné nahratie</span></a>
+  </header>
+  <section id="pinScreen" class="screen" hidden>
+    <h1>Zadajte PIN</h1>
+    <label id="apiUrlRow" hidden>Adresa servera <small>(webová aplikácia Google, končí na /exec)</small><input id="apiUrlInput" type="url" autocomplete="off"></label>
+    <input id="pinInput" type="password" class="big-input" aria-label="PIN">
+    <button id="pinOk" class="btn primary huge">Pokračovať</button>
+    <p id="pinErr" class="err"></p>
+  </section>
+  <section id="main" class="screen" hidden>
+    <h1>Hromadné nahratie dokladov</h1>
+    <p class="muted">Pretiahnite sem fotky alebo PDF dokladov (aj desiatky naraz). Aplikácia každý prečíta, navrhne kategóriu a zákazku. Skontrolujte tabuľku a odošlite do FLOWii jedným tlačidlom.</p>
+    <label id="drop" class="drop" for="files">📂 Pretiahnite súbory sem alebo kliknite a vyberte</label>
+    <input id="files" type="file" accept="image/*,application/pdf" multiple hidden>
+    <div class="toolbar">
+      <span id="progress" class="muted"></span>
+      <span style="flex:1"></span>
+      <button id="selectAll" class="btn secondary">Označiť všetky</button>
+      <button id="sendBtn" class="btn primary">Odoslať označené do FLOWii</button>
+    </div>
+    <table class="bulk">
+      <thead><tr>
+        <th><input type="checkbox" id="checkAll" aria-label="Označiť všetky"></th><th>Doklad</th><th>Dodávateľ</th><th>Dátum</th><th>Suma s DPH</th><th>Kategória</th><th>Zákazka</th><th>Stav</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+  <script src="common.js"></script>
+  <script src="bulk.js"></script>
+</body>
+</html>

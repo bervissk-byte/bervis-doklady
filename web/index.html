@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="sk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0078a0">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Doklady → FLOWii</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700;800&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-app-url="">
+  <header>
+    <button id="homeBtn" class="link" aria-label="Domov"><img class="logo" src="logo-bervis.png" alt="BERVIS" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'BERVIS'}))"><span class="app-name">Doklady</span></button>
+    <button id="settingsBtn" class="icon" aria-label="Nastavenia">⚙️</button>
+  </header>
+
+  <!-- PIN -->
+  <section id="pinScreen" class="screen" hidden>
+    <h1 id="pinTitle">Zadajte PIN</h1>
+    <p id="pinHelp" class="muted"></p>
+    <label id="apiUrlRow" hidden>Adresa servera <small>(webová aplikácia Google, končí na /exec)</small><input id="apiUrlInput" type="url" autocomplete="off"></label>
+    <input id="pinInput" type="password" inputmode="numeric" autocomplete="current-password" class="big-input" maxlength="12" aria-label="PIN">
+    <button id="pinOk" class="btn primary huge">Pokračovať</button>
+    <p id="pinErr" class="err"></p>
+  </section>
+
+  <!-- Domov -->
+  <section id="home" class="screen" hidden>
+    <div id="setupHint" class="card warn" hidden>
+      Aplikácia ešte nemá zadané kľúče k FLOWii alebo k rozpoznávaniu dokladov. <button class="link" data-go="settings">Otvoriť nastavenia</button>
+    </div>
+    <label class="btn primary mega" for="cameraInput">
+      <span class="emoji">📷</span>
+      <span>ODFOŤ DOKLAD</span>
+    </label>
+    <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+    <label class="btn secondary" for="fileInput">📄 Nahrať súbor alebo PDF</label>
+    <input id="fileInput" type="file" accept="image/*,application/pdf" hidden>
+    <a id="bulkLink" class="btn ghost" href="hromadne.html" target="_top">🖥️ Hromadné nahratie (počítač)</a>
+    <h2>Posledné doklady</h2>
+    <ul id="recent" class="list"></ul>
+  </section>
+
+  <!-- Spracovanie -->
+  <section id="busy" class="screen center" hidden>
+    <div class="spinner"></div>
+    <p id="busyText" class="big">Čítam doklad…</p>
+  </section>
+
+  <!-- Pridelenie zákazky -->
+  <section id="assign" class="screen" hidden>
+    <div class="card summary">
+      <div class="row"><span id="sSupplier" class="supplier">—</span><span id="sTotal" class="total">—</span></div>
+      <div class="row muted"><span id="sDate"></span><span id="sDesc"></span></div>
+    </div>
+    <div class="cats" id="cats">
+      <button class="cat" data-cat="material">🧱<br>Materiál</button>
+      <button class="cat" data-cat="rezia">🏢<br>Réžia</button>
+      <button class="cat" data-cat="mzdy">👷<br>Mzdy</button>
+    </div>
+    <h1 class="prompt">Pridel zákazku</h1>
+    <div id="candidates" class="stack"></div>
+    <button id="micBtn" class="btn mic huge">🎤 Povedz zákazku</button>
+    <p id="voiceText" class="muted center"></p>
+    <div class="stack">
+      <button id="noOrderBtn" class="btn secondary">Bez zákazky</button>
+      <button id="otherBtn" class="btn ghost">Iná zákazka…</button>
+    </div>
+    <div id="otherPanel" hidden>
+      <input id="orderFilter" class="big-input" placeholder="Hľadať zákazku" autocomplete="off">
+      <div id="otherList" class="stack"></div>
+    </div>
+    <details class="edit">
+      <summary>Upraviť údaje</summary>
+      <label>Suma s DPH (€)<input id="eTotal" type="number" inputmode="decimal" step="0.01"></label>
+      <label>Dátum<input id="eDate" type="date"></label>
+      <label>Dodávateľ<input id="eSupplier"></label>
+      <label>Poznámka<input id="eNote"></label>
+    </details>
+    <button id="cancelBtn" class="btn ghost">Zahodiť doklad</button>
+  </section>
+
+  <!-- Hotovo -->
+  <section id="done" class="screen center" hidden>
+    <div class="check">✓</div>
+    <h1>Uložené do FLOWii</h1>
+    <p id="doneText" class="big"></p>
+    <p id="doneWarn" class="warn-text"></p>
+    <label class="btn primary mega" for="cameraInput2"><span class="emoji">📷</span><span>ĎALŠÍ DOKLAD</span></label>
+    <input id="cameraInput2" type="file" accept="image/*" capture="environment" hidden>
+    <button class="btn ghost" data-go="home">Domov</button>
+  </section>
+
+  <!-- Chyba -->
+  <section id="error" class="screen center" hidden>
+    <div class="check bad">!</div>
+    <h1>Niečo sa nepodarilo</h1>
+    <p id="errorText" class="big"></p>
+    <button id="retryBtn" class="btn primary huge">Skúsiť znova</button>
+    <button class="btn ghost" data-go="home">Domov</button>
+  </section>
+
+  <!-- Nastavenia -->
+  <section id="settings" class="screen" hidden>
+    <h1>Nastavenia</h1>
+    <p class="muted">Heslá a kľúče sa ukladajú do vlastností skriptu vo vašom Google účte a do telefónu sa nikdy neposielajú späť. Prázdne pole = ponechať pôvodnú hodnotu.</p>
+    <label id="apiUrlSettingRow" hidden>Adresa servera <small>(končí na /exec)</small><input id="apiUrlSetting" type="url" autocomplete="off"></label>
+    <fieldset>
+      <legend>FLOWii</legend>
+      <label>API kľúč <small>(Nastavenia → Rozšírenia → API → Nové FLOWii REST API)</small><input id="flowiiApiKey" type="password" autocomplete="off"></label>
+      <label>Prihlasovací e-mail<input id="flowiiUser" type="email" autocomplete="username"></label>
+      <label>Heslo<input id="flowiiPassword" type="password" autocomplete="new-password"></label>
+      <label>ID firmy <small>(nepovinné, doplní sa samo)</small><input id="flowiiCompanyId" inputmode="numeric"></label>
+    </fieldset>
+    <fieldset>
+      <legend>Rozpoznávanie dokladov (Claude)</legend>
+      <label>Anthropic API kľúč <small>(console.anthropic.com → API Keys)</small><input id="anthropicApiKey" type="password" autocomplete="off"></label>
+      <label>Vlastné pravidlá zatrieďovania <small>(napr. „Tankovanie vždy réžia“, „Hornbach Senec = zákazka Novák“)</small><textarea id="rules" rows="3"></textarea></label>
+    </fieldset>
+    <fieldset>
+      <legend>Kategórie výdavkov vo FLOWii</legend>
+      <p class="muted">Ak sa kategórie nenájdu podľa názvu, vyberte ich tu.</p>
+      <label>Materiál<select id="catMaterial"></select></label>
+      <label>Réžia<select id="catRezia"></select></label>
+      <label>Mzdy<select id="catMzdy"></select></label>
+    </fieldset>
+    <fieldset>
+      <legend>Fotky dokladov → Google Drive</legend>
+      <p class="muted">Fotky sa do FLOWii neukladajú. Ukladajú sa do vášho Google Drive do priečinka Doklady / rok / mesiac / zákazka. História dokladov je v tabuľke „Doklady – história“ v tom istom priečinku.</p>
+      <button id="testDrive" class="btn secondary" type="button">Otestovať Google Drive</button>
+    </fieldset>
+    <fieldset>
+      <legend>Zabezpečenie</legend>
+      <label>PIN do aplikácie<input id="appPin" type="password" inputmode="numeric" autocomplete="new-password"></label>
+    </fieldset>
+    <button id="saveSettings" class="btn primary huge">Uložiť</button>
+    <button id="testFlowii" class="btn secondary">Otestovať spojenie s FLOWii</button>
+    <pre id="testOut" class="muted"></pre>
+  </section>
+
+  <script src="common.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

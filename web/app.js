@@ -1,0 +1,274 @@
+const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl } = window.Doklady;
+
+const state = { orders: [], current: null, lastFile: null, status: null };
+const screens = ['pinScreen', 'home', 'busy', 'assign', 'done', 'error', 'settings'];
+
+function show(id) {
+  for (const s of screens) $('#' + s).hidden = s !== id;
+  window.scrollTo(0, 0);
+  if (id === 'home') loadRecent();
+  if (id === 'settings') loadSettings();
+}
+function busy(text) { $('#busyText').textContent = text; show('busy'); }
+function fail(e, retry) {
+  if (e.needPin || e.needSetup || e.needUrl) return showPin(e);
+  $('#errorText').textContent = e.message;
+  state.retry = retry;
+  show('error');
+}
+function say(text) {
+  try {
+    if (!('speechSynthesis' in window)) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'sk-SK';
+    speechSynthesis.speak(u);
+  } catch {}
+}
+
+// ---------- Štart ----------
+async function init() {
+  document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => show(b.dataset.go)));
+  $('#homeBtn').addEventListener('click', () => show('home'));
+  $('#settingsBtn').addEventListener('click', () => show('settings'));
+  $('#bulkLink').href = pageUrl('hromadne');
+  $('#pinOk').addEventListener('click', pinOk);
+  for (const id of ['#cameraInput', '#cameraInput2', '#fileInput']) {
+    $(id).addEventListener('change', (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) handleFile(f); });
+  }
+  $('#retryBtn').addEventListener('click', () => (state.retry ? state.retry() : show('home')));
+  setupAssign();
+  setupSettings();
+  if (!IN_GAS && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  start();
+}
+
+// PIN (pri prvom spustení sa PIN nastavuje; pri samostatnej stránke aj adresa servera)
+function showPin(e) {
+  const setup = state.status && !state.status.pinSet;
+  $('#pinTitle').textContent = setup ? 'Nastavte si PIN' : 'Zadajte PIN';
+  $('#pinHelp').textContent = setup ? 'Prvé spustenie: zvoľte PIN (aspoň 4 číslice). Budete ho zadávať na každom zariadení.' : '';
+  $('#apiUrlRow').hidden = IN_GAS;
+  $('#apiUrlInput').value = getApiUrl();
+  $('#pinErr').textContent = e && e.needPin && $('#pinInput').value ? 'Nesprávny PIN' : (e && !e.needPin && !e.needSetup && !e.needUrl ? e.message : '');
+  show('pinScreen');
+}
+async function pinOk() {
+  const p = $('#pinInput').value.trim();
+  if (!IN_GAS) setApiUrl($('#apiUrlInput').value);
+  try {
+    if (!state.status) state.status = await api('status');
+    if (!state.status.pinSet) {
+      if (p.length < 4) { $('#pinErr').textContent = 'PIN musí mať aspoň 4 číslice.'; return; }
+      await api('saveSettings', { appPin: p });
+    }
+    setPin(p);
+    await api('getSettings');
+    $('#pinErr').textContent = '';
+    $('#pinInput').value = '';
+    start();
+  } catch (e) { $('#pinErr').textContent = e.needPin ? 'Nesprávny PIN' : e.message; }
+}
+
+async function start() {
+  try {
+    state.status = await api('status');
+    try { await api('getSettings'); } catch (e) { if (e.needPin || e.needSetup) return showPin(e); throw e; }
+    $('#setupHint').hidden = state.status.flowiiReady && state.status.aiReady;
+    show('home');
+    api('lookups').then((l) => (state.orders = l.orders)).catch(() => {});
+  } catch (e) { fail(e, start); }
+}
+
+async function loadRecent() {
+  try {
+    const h = await api('history');
+    $('#recent').innerHTML = h.slice(0, 8).map((e) => `
+      <li><div><b>${esc(e.supplier || 'Doklad')}</b><br><span class="muted">${esc(e.orderName || (e.status === 'odoslane' ? CAT[e.category] || '' : ''))} · ${date(e.createdAt)}</span></div>
+      <div style="text-align:right"><b>${money(e.total)}</b><br><span class="st ${e.status === 'odoslane' ? 'ok' : 'wip'}">${e.status === 'odoslane' ? 'vo FLOWii' : 'neodoslané'}</span></div></li>`).join('') || '<li class="muted">Zatiaľ žiadne doklady.</li>';
+  } catch {}
+}
+
+// ---------- Fotka -> rozpoznanie ----------
+async function handleFile(file) {
+  state.lastFile = file;
+  try {
+    busy('Pripravujem fotku…');
+    const prepared = await prepareFile(file);
+    busy('Čítam doklad…');
+    const [r, l] = await Promise.all([api('analyze', { fileBase64: prepared.fileBase64, mediaType: prepared.mediaType }), state.orders.length ? null : api('lookups').catch(() => null)]);
+    if (l) state.orders = l.orders;
+    state.current = { id: r.id, draft: { ...r.extraction } };
+    renderAssign();
+    show('assign');
+    say('Pridel zákazku');
+    if (state.status?.aiReady && !r.extraction.order_candidates?.length) setTimeout(() => startListening(), 1200);
+  } catch (e) { fail(e, () => handleFile(file)); }
+}
+
+// ---------- Pridelenie zákazky ----------
+function renderAssign() {
+  const d = state.current.draft;
+  $('#sSupplier').textContent = d.supplier_name || 'Neznámy dodávateľ';
+  $('#sTotal').textContent = money(d.total_with_vat);
+  $('#sDate').textContent = d.issue_date ? date(d.issue_date) : '';
+  $('#sDesc').textContent = d.description || '';
+  document.querySelectorAll('.cat').forEach((b) => b.classList.toggle('on', b.dataset.cat === d.category));
+  const cands = (d.order_candidates || []).map((id) => state.orders.find((o) => o.id === id)).filter(Boolean);
+  $('#candidates').innerHTML = cands.map((o, i) => `
+    <button class="btn order ${i === 0 ? 'best' : ''}" data-order="${esc(o.id)}">
+      ${i === 0 ? '<span class="tag">Navrhujem</span>' : ''}
+      <span>${esc(o.name)}</span>${o.partner ? `<small>${esc(o.partner)}</small>` : ''}
+    </button>`).join('');
+  $('#candidates').querySelectorAll('[data-order]').forEach((b) => b.addEventListener('click', () => submit(b.dataset.order)));
+  $('#eTotal').value = d.total_with_vat ?? '';
+  $('#eDate').value = d.issue_date || '';
+  $('#eSupplier').value = d.supplier_name || '';
+  $('#eNote').value = d.note || '';
+  $('#otherPanel').hidden = true;
+  $('#voiceText').textContent = d.reason ? `💡 ${d.reason}` : '';
+}
+
+function renderOther(filter = '') {
+  const f = filter.toLowerCase();
+  const list = state.orders.filter((o) => `${o.name} ${o.partner || ''}`.toLowerCase().includes(f)).slice(0, 30);
+  $('#otherList').innerHTML = list.map((o) => `<button class="btn order" data-order="${esc(o.id)}"><span>${esc(o.name)}</span>${o.partner ? `<small>${esc(o.partner)}</small>` : ''}</button>`).join('') || '<p class="muted">Nič sa nenašlo.</p>';
+  $('#otherList').querySelectorAll('[data-order]').forEach((b) => b.addEventListener('click', () => submit(b.dataset.order)));
+}
+
+function setupAssign() {
+  document.querySelectorAll('.cat').forEach((b) => b.addEventListener('click', () => { state.current.draft.category = b.dataset.cat; renderAssign(); }));
+  $('#noOrderBtn').addEventListener('click', () => submit('none'));
+  $('#otherBtn').addEventListener('click', () => { $('#otherPanel').hidden = false; renderOther(); $('#orderFilter').focus(); });
+  $('#orderFilter').addEventListener('input', (e) => renderOther(e.target.value));
+  $('#cancelBtn').addEventListener('click', () => { state.current = null; show('home'); });
+  $('#micBtn').addEventListener('click', () => startListening());
+  const bind = (sel, key, conv = (v) => v) => $(sel).addEventListener('change', (e) => { state.current.draft[key] = conv(e.target.value); renderAssign(); });
+  bind('#eTotal', 'total_with_vat', (v) => (v === '' ? null : Number(v)));
+  bind('#eDate', 'issue_date', (v) => v || null);
+  bind('#eSupplier', 'supplier_name');
+  bind('#eNote', 'note');
+}
+
+// ---------- Hlas ----------
+let recog = null;
+function startListening() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { $('#voiceText').textContent = 'Tento prehliadač nepodporuje hlasové ovládanie. Vyberte tlačidlom.'; return; }
+  if (recog) { recog.abort(); recog = null; }
+  recog = new SR();
+  recog.lang = 'sk-SK';
+  recog.interimResults = true;
+  recog.maxAlternatives = 1;
+  const btn = $('#micBtn');
+  btn.classList.add('listening');
+  btn.textContent = '🎤 Počúvam…';
+  let finalText = '';
+  recog.onresult = (ev) => {
+    const t = Array.from(ev.results).map((r) => r[0].transcript).join(' ');
+    $('#voiceText').textContent = `„${t}“`;
+    if (ev.results[ev.results.length - 1].isFinal) finalText = t;
+  };
+  recog.onerror = (ev) => { $('#voiceText').textContent = ev.error === 'not-allowed' ? 'Povoľte mikrofón v nastaveniach prehliadača.' : 'Nepočul som, skúste znova.'; };
+  recog.onend = async () => {
+    btn.classList.remove('listening');
+    btn.textContent = '🎤 Povedz zákazku';
+    recog = null;
+    if (finalText) await applyVoice(finalText);
+  };
+  recog.start();
+}
+
+async function applyVoice(text) {
+  try {
+    $('#voiceText').textContent = `„${text}“ – rozumiem…`;
+    const p = await api('voice', { text, draft: state.current.draft });
+    const d = state.current.draft;
+    if (p.category) d.category = p.category;
+    if (p.total_with_vat != null) d.total_with_vat = p.total_with_vat;
+    if (p.note) d.note = p.note;
+    if (p.action === 'zrusit') { state.current = null; return show('home'); }
+    if (p.order_id) {
+      return submit(p.order_id);
+    }
+    renderAssign();
+    $('#voiceText').textContent = p.reply || '';
+    if (p.action === 'odoslat') return submit(d.order_id || 'none');
+    say(p.reply || 'Ktorá zákazka?');
+  } catch (e) { $('#voiceText').textContent = e.message; }
+}
+
+// ---------- Odoslanie do FLOWii ----------
+async function submit(orderId) {
+  const cur = state.current;
+  if (!cur) return;
+  cur.draft.order_id = orderId;
+  try {
+    busy('Ukladám do FLOWii…');
+    const r = await api('submit', { id: cur.id, draft: cur.draft });
+    const d = cur.draft;
+    $('#doneText').innerHTML = `${esc(d.supplier_name || 'Doklad')} · <b>${money(d.total_with_vat)}</b><br>${esc(CAT[d.category] || '')}${r.orderName ? ` → ${esc(r.orderName)}` : ' · bez zákazky'}`;
+    const warns = [];
+    if (r.categoryMissing) warns.push('Kategória sa vo FLOWii nenašla – nastavte ju v Nastaveniach.');
+    if (r.fileError) warns.push('Fotku sa nepodarilo uložiť: ' + r.fileError + ' (zostala v Google Drive v priečinku Doklady/_rozpracovane).');
+    $('#doneWarn').textContent = warns.join(' ');
+    state.current = null;
+    show('done');
+    say(r.orderName ? `Uložené k zákazke ${r.orderName}` : 'Uložené');
+  } catch (e) { fail(e, () => { show('assign'); }); }
+}
+
+// ---------- Nastavenia ----------
+async function loadSettings() {
+  try {
+    const s = await api('getSettings');
+    for (const k of ['flowiiApiKey', 'flowiiPassword', 'anthropicApiKey', 'appPin']) { $('#' + k).value = ''; $('#' + k).placeholder = s[k] || 'nezadané'; }
+    $('#flowiiUser').value = s.flowiiUser || '';
+    $('#flowiiCompanyId').value = s.flowiiCompanyId || '';
+    $('#rules').value = s.rules || '';
+    $('#apiUrlSetting').value = getApiUrl();
+    $('#apiUrlSettingRow').hidden = IN_GAS;
+    state.categoryMap = s.categoryMap || {};
+    fillCatSelects([]);
+  } catch (e) { if (e.needPin || e.needSetup) showPin(e); }
+}
+function fillCatSelects(categories) {
+  const map = { material: '#catMaterial', rezia: '#catRezia', mzdy: '#catMzdy' };
+  for (const [k, sel] of Object.entries(map)) {
+    const cur = state.categoryMap?.[k] || '';
+    const opts = ['<option value="">automaticky podľa názvu</option>', ...categories.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`)];
+    if (cur && !categories.some((c) => c.id === cur)) opts.push(`<option value="${esc(cur)}">ID ${esc(cur)}</option>`);
+    $(sel).innerHTML = opts.join('');
+    $(sel).value = cur;
+  }
+}
+function setupSettings() {
+  $('#saveSettings').addEventListener('click', async () => {
+    const body = {};
+    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'anthropicApiKey', 'appPin', 'rules']) body[k] = $('#' + k).value;
+    if (!IN_GAS && $('#apiUrlSetting').value.trim()) setApiUrl($('#apiUrlSetting').value);
+    body.categoryMap = { material: $('#catMaterial').value, rezia: $('#catRezia').value, mzdy: $('#catMzdy').value };
+    try {
+      await api('saveSettings', body);
+      if (body.appPin) setPin(body.appPin);
+      $('#testOut').textContent = 'Uložené ✓';
+      state.status = await api('status');
+      $('#setupHint').hidden = state.status.flowiiReady && state.status.aiReady;
+    } catch (e) { $('#testOut').textContent = e.message; }
+  });
+  $('#testDrive').addEventListener('click', async () => {
+    $('#testOut').textContent = 'Overujem Google Drive…';
+    try { const r = await api('testDrive'); $('#testOut').innerHTML = `✓ Google Drive funguje. <a href="${esc(r.url)}" target="_blank" rel="noopener">Otvoriť priečinok Doklady</a>`; } catch (e) { $('#testOut').textContent = '✗ ' + e.message; }
+  });
+  $('#testFlowii').addEventListener('click', async () => {
+    $('#testOut').textContent = 'Overujem…';
+    try {
+      const r = await api('test');
+      fillCatSelects(r.categories || []);
+      const m = Object.entries(r.mapped).map(([k, v]) => `${CAT[k]}: ${v ? 'OK' : 'NENAŠLA SA'}`).join(', ');
+      $('#testOut').textContent = `✓ Spojenie funguje.\nFirma: ${r.companies.map((c) => c.name).join(', ')}\nZákaziek: ${r.orders}\nKategórie výdavkov: ${r.categoriesLoaded ? m : 'nepodarilo sa načítať – vyberte ručne'}`;
+    } catch (e) { $('#testOut').textContent = '✗ ' + e.message; }
+  });
+}
+
+init();

@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="sk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Hromadné nahratie dokladov → FLOWii</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700;800&display=swap">
+  <style>
+[hidden] { display: none !important; }
+:root {
+  /* Farby podľa webu BERVIS (www.bervis.sk) */
+  --bg: #eff7fa; --fg: #17323b; --muted: #53666d; --primary: #0078a0; --primary-dark: #005f80; --primary-fg: #fff;
+  --accent: #fabe11; --card: #fff; --line: #d6e6ec; --danger: #b91c1c; --ok: #0078a0; --ok-bg: #e0f1f7; --radius: 14px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font: 18px/1.4 Figtree, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top)); background: #fff; color: var(--fg); border-bottom: 4px solid var(--primary); }
+header .link { color: var(--fg); font-weight: 800; font-size: 20px; display: flex; align-items: center; gap: 10px; text-decoration: none; }
+header .logo { height: 34px; width: auto; display: block; }
+header .app-name { font-size: 15px; font-weight: 700; color: var(--primary); text-transform: uppercase; letter-spacing: .6px; }
+.screen { max-width: 640px; margin: 0 auto; padding: 16px 16px 48px; display: flex; flex-direction: column; gap: 14px; }
+.screen.center { align-items: stretch; text-align: center; padding-top: 40px; }
+h1 { margin: 6px 0; font-size: 28px; }
+h2 { margin: 18px 0 0; font-size: 18px; color: var(--muted); font-weight: 600; }
+.prompt { text-align: center; font-size: 32px; margin-top: 10px; }
+button, .btn { font: inherit; cursor: pointer; border: 0; }
+.btn { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 64px; padding: 14px 18px; border-radius: var(--radius); font-weight: 700; font-size: 20px; text-align: center; user-select: none; }
+.btn.primary { background: var(--primary); color: var(--primary-fg); }
+.btn.primary:active { background: var(--primary-dark); }
+.btn.secondary { background: #fff; color: var(--fg); border: 2px solid var(--fg); }
+.btn.ghost { background: transparent; color: var(--muted); min-height: 52px; font-weight: 600; }
+.btn.huge { min-height: 84px; font-size: 24px; }
+.btn.mega { flex-direction: column; min-height: 46vh; font-size: 30px; letter-spacing: .5px; box-shadow: 0 10px 30px rgba(0,120,160,.35); }
+.btn.mega .emoji { font-size: 90px; line-height: 1; }
+.btn.mic { background: var(--accent); color: #111; }
+.btn.mic.listening { animation: pulse 1s infinite; background: #ef4444; color: #fff; }
+.btn.order { background: #fff; color: var(--fg); border: 3px solid var(--line); flex-direction: column; align-items: flex-start; text-align: left; min-height: 84px; }
+.btn.order.best { border-color: var(--primary); background: var(--ok-bg); }
+.btn.order small { font-weight: 500; color: var(--muted); font-size: 16px; }
+.btn.order .tag { font-size: 13px; color: var(--primary); text-transform: uppercase; letter-spacing: .5px; }
+@keyframes pulse { 50% { transform: scale(1.03); } }
+.link { background: none; color: inherit; text-decoration: underline; padding: 0; }
+.icon { background: none; font-size: 26px; padding: 4px 8px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.card { background: var(--card); border-radius: var(--radius); padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.card.warn { background: #fff7e6; border: 2px solid var(--accent); }
+.summary .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.supplier { font-weight: 700; font-size: 20px; }
+.total { font-weight: 800; font-size: 28px; white-space: nowrap; }
+.muted { color: var(--muted); font-size: 16px; }
+.big { font-size: 22px; }
+.err, .warn-text { color: var(--danger); font-weight: 600; }
+.cats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.cat { min-height: 92px; border-radius: var(--radius); background: #fff; border: 3px solid var(--line); font-size: 18px; font-weight: 700; color: var(--fg); }
+.cat.on { border-color: var(--primary); background: var(--primary); color: #fff; }
+.big-input, input, select, textarea { width: 100%; font: inherit; font-size: 20px; padding: 14px; border-radius: 12px; border: 2px solid var(--line); background: #fff; margin-top: 6px; }
+label { display: block; font-weight: 600; }
+label small { font-weight: 400; color: var(--muted); }
+fieldset { border: 2px solid var(--line); border-radius: var(--radius); padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px; background: #fff; }
+legend { font-weight: 800; padding: 0 6px; }
+details.edit { background: #fff; border-radius: var(--radius); padding: 12px 16px; }
+details.edit label { margin-top: 10px; }
+summary { font-weight: 700; cursor: pointer; }
+.list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.list li { background: #fff; border-radius: 14px; padding: 12px 14px; display: flex; justify-content: space-between; gap: 10px; }
+.list li .st { font-size: 14px; font-weight: 700; }
+.st.ok { color: var(--primary); } .st.wip { color: #b45309; }
+.spinner { width: 90px; height: 90px; margin: 30px auto; border-radius: 50%; border: 10px solid var(--line); border-top-color: var(--primary); animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.check { width: 120px; height: 120px; margin: 10px auto; border-radius: 50%; background: var(--primary); color: #fff; font-size: 80px; line-height: 120px; font-weight: 800; }
+.check.bad { background: var(--danger); }
+pre { white-space: pre-wrap; }
+
+/* Desktop – hromadné spracovanie */
+body.desk .screen { max-width: 1280px; }
+.drop { border: 4px dashed var(--fg); border-radius: var(--radius); padding: 40px; text-align: center; background: #fff; font-size: 22px; font-weight: 700; cursor: pointer; }
+.drop.over { background: var(--ok-bg); border-color: var(--primary); }
+table.bulk { width: 100%; border-collapse: collapse; background: #fff; border-radius: var(--radius); overflow: hidden; font-size: 16px; }
+table.bulk th, table.bulk td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: middle; text-align: left; }
+table.bulk th { background: var(--ok-bg); font-size: 14px; }
+table.bulk input, table.bulk select { font-size: 15px; padding: 6px 8px; margin: 0; }
+table.bulk select[data-f="category"] { min-width: 120px; }
+table.bulk select[data-f="order_id"] { min-width: 240px; max-width: 340px; }
+table.bulk img.thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; cursor: zoom-in; }
+.toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.toolbar .btn { min-height: 52px; font-size: 18px; }
+.pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; background: #eef0f3; }
+.pill.ok { background: var(--ok-bg); color: var(--primary); } .pill.err { background: #fee2e2; color: var(--danger); } .pill.low { background: #fff7e6; color: #b45309; }
+
+</style>
+</head>
+<body class="desk" data-app-url="<?= appUrl ?>">
+  <header>
+    <a id="homeLink" class="link" href="./" target="_top"><img class="logo" src="https://www.bervis.sk/wp-content/themes/bervis-astra-child/assets/img/logo-full.png" alt="BERVIS" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'BERVIS'}))"><span class="app-name">Doklady · hromadné nahratie</span></a>
+  </header>
+  <section id="pinScreen" class="screen" hidden>
+    <h1>Zadajte PIN</h1>
+    <label id="apiUrlRow" hidden>Adresa servera <small>(webová aplikácia Google, končí na /exec)</small><input id="apiUrlInput" type="url" autocomplete="off"></label>
+    <input id="pinInput" type="password" class="big-input" aria-label="PIN">
+    <button id="pinOk" class="btn primary huge">Pokračovať</button>
+    <p id="pinErr" class="err"></p>
+  </section>
+  <section id="main" class="screen" hidden>
+    <h1>Hromadné nahratie dokladov</h1>
+    <p class="muted">Pretiahnite sem fotky alebo PDF dokladov (aj desiatky naraz). Aplikácia každý prečíta, navrhne kategóriu a zákazku. Skontrolujte tabuľku a odošlite do FLOWii jedným tlačidlom.</p>
+    <label id="drop" class="drop" for="files">📂 Pretiahnite súbory sem alebo kliknite a vyberte</label>
+    <input id="files" type="file" accept="image/*,application/pdf" multiple hidden>
+    <div class="toolbar">
+      <span id="progress" class="muted"></span>
+      <span style="flex:1"></span>
+      <button id="selectAll" class="btn secondary">Označiť všetky</button>
+      <button id="sendBtn" class="btn primary">Odoslať označené do FLOWii</button>
+    </div>
+    <table class="bulk">
+      <thead><tr>
+        <th><input type="checkbox" id="checkAll" aria-label="Označiť všetky"></th><th>Doklad</th><th>Dodávateľ</th><th>Dátum</th><th>Suma s DPH</th><th>Kategória</th><th>Zákazka</th><th>Stav</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+  <script>
+// Spoločné funkcie pre mobil aj desktop.
+// Aplikácia beží buď priamo z Google Apps Script (google.script.run),
+// alebo ako samostatná stránka, ktorá volá ten istý skript cez fetch.
+window.Doklady = (() => {
+  const $ = (s) => document.querySelector(s);
+  const CAT = { material: 'Materiál', rezia: 'Réžia', mzdy: 'Mzdy' };
+  const IN_GAS = !!(window.google && google.script && google.script.run);
+  const APP_URL = document.body.dataset.appUrl || '';
+  let pin = localStorage.getItem('pin') || '';
+  let apiUrl = localStorage.getItem('apiUrl') || '';
+  // Odkaz z návodu môže obsahovať adresu servera: ...#api=https://script.google.com/macros/s/.../exec
+  if (!IN_GAS && location.hash.startsWith('#api=')) {
+    apiUrl = decodeURIComponent(location.hash.slice(5)).trim();
+    localStorage.setItem('apiUrl', apiUrl);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+
+  function callGas(action, payload) {
+    return new Promise((resolve, reject) => {
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).api(action, payload || {}, pin);
+    });
+  }
+  async function callFetch(action, payload) {
+    if (!apiUrl) { const e = new Error('Chýba adresa servera.'); e.needUrl = true; throw e; }
+    // text/plain = bez CORS predletu; Google skript odpovedá JSON-om
+    const res = await fetch(apiUrl, { method: 'POST', body: JSON.stringify({ action, payload: payload || {}, pin }) });
+    if (!res.ok) throw new Error(`Server neodpovedá (${res.status})`);
+    return res.json();
+  }
+  async function api(action, payload) {
+    let r;
+    try {
+      r = IN_GAS ? await callGas(action, payload) : await callFetch(action, payload);
+    } catch (e) {
+      if (e.needUrl) throw e;
+      throw new Error(navigator.onLine === false ? 'Nie ste pripojený na internet.' : (e.message || 'Spojenie so serverom zlyhalo.'));
+    }
+    if (!r || !r.ok) {
+      const e = new Error((r && r.error) || 'Neznáma chyba');
+      e.needPin = !!(r && r.needPin);
+      e.needSetup = !!(r && r.needSetup);
+      throw e;
+    }
+    return r.data;
+  }
+  function setPin(p) { pin = p; localStorage.setItem('pin', p); }
+  function setApiUrl(u) { apiUrl = u.trim(); localStorage.setItem('apiUrl', apiUrl); }
+  const pageUrl = (page) => (IN_GAS ? `${APP_URL}${page ? `?page=${page}` : ''}` : (page ? `${page}.html` : './'));
+
+  // Zmenší fotku na max 1800 px (rýchlejšie odoslanie, stále čitateľné)
+  async function prepareFile(file) {
+    if (file.type === 'application/pdf') {
+      return { fileBase64: await toBase64(file), mediaType: 'application/pdf', preview: null };
+    }
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('Fotku sa nepodarilo načítať. Skúste formát JPG.'));
+      i.src = URL.createObjectURL(file);
+    });
+    const max = 1800;
+    const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * scale);
+    c.height = Math.round(img.naturalHeight * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const dataUrl = c.toDataURL('image/jpeg', 0.82);
+    URL.revokeObjectURL(img.src);
+    return { fileBase64: dataUrl.split(',')[1], mediaType: 'image/jpeg', preview: dataUrl };
+  }
+  function toBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1]);
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+  const money = (n) => (n == null || n === '' || isNaN(n) ? '—' : `${Number(n).toLocaleString('sk-SK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`);
+  const date = (d) => (d ? new Date(d).toLocaleDateString('sk-SK') : '');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  return { $, api, setPin, setApiUrl, getApiUrl: () => apiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl };
+})();
+
+</script>
+  <script>
+const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, esc, CAT, IN_GAS, pageUrl } = window.Doklady;
+const rows = []; // { key, file, preview, id, draft, status, msg, checked, duplicate }
+let orders = [];
+const CONCURRENCY = 3;
+let running = 0;
+const queue = [];
+
+async function init() {
+  $('#homeLink').href = pageUrl('');
+  $('#apiUrlRow').hidden = IN_GAS;
+  $('#apiUrlInput').value = getApiUrl();
+  $('#pinOk').addEventListener('click', async () => { if (!IN_GAS) setApiUrl($('#apiUrlInput').value); setPin($('#pinInput').value.trim()); boot(); });
+  const drop = $('#drop');
+  ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => addFiles(e.dataTransfer.files));
+  $('#files').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+  $('#sendBtn').addEventListener('click', sendChecked);
+  $('#selectAll').addEventListener('click', () => { rows.forEach((r) => { if (r.status === 'ready') r.checked = true; }); render(); });
+  $('#checkAll').addEventListener('change', (e) => { rows.forEach((r) => { if (r.status === 'ready') r.checked = e.target.checked; }); render(); });
+  boot();
+}
+
+async function boot() {
+  try {
+    const l = await api('lookups');
+    orders = l.orders;
+    $('#pinScreen').hidden = true; $('#main').hidden = false;
+  } catch (e) {
+    if (e.needPin || e.needSetup || e.needUrl) { $('#pinScreen').hidden = false; $('#main').hidden = true; $('#pinErr').textContent = e.needSetup ? 'Najprv si nastavte PIN v mobilnej aplikácii.' : e.needUrl ? '' : $('#pinInput').value ? 'Nesprávny PIN' : ''; }
+    else { $('#main').hidden = false; $('#progress').textContent = 'Zákazky sa nepodarilo načítať: ' + e.message; }
+  }
+}
+
+function addFiles(list) {
+  for (const file of list) {
+    if (!/^image\/|application\/pdf/.test(file.type)) continue;
+    const r = { key: crypto.randomUUID(), file, status: 'waiting', msg: 'čaká', checked: false, draft: {} };
+    rows.push(r);
+    queue.push(r);
+  }
+  render();
+  pump();
+}
+
+function pump() {
+  while (running < CONCURRENCY && queue.length) {
+    const r = queue.shift();
+    running++;
+    analyze(r).finally(() => { running--; pump(); render(); });
+  }
+}
+
+async function analyze(r) {
+  try {
+    r.status = 'working'; r.msg = 'čítam…'; render();
+    const p = await prepareFile(r.file);
+    r.preview = p.preview;
+    const res = await api('analyze', { fileBase64: p.fileBase64, mediaType: p.mediaType });
+    r.id = res.id;
+    r.draft = { ...res.extraction };
+    r.duplicate = res.duplicate;
+    r.status = 'ready';
+    r.msg = res.duplicate ? 'možná duplicita' : res.extraction.confidence === 'nizka' ? 'skontrolujte' : 'pripravené';
+    r.checked = !res.duplicate && res.extraction.confidence !== 'nizka';
+  } catch (e) {
+    r.status = 'error'; r.msg = e.message;
+  }
+}
+
+async function sendChecked() {
+  const todo = rows.filter((r) => r.checked && r.status === 'ready');
+  if (!todo.length) return;
+  $('#sendBtn').disabled = true;
+  for (const r of todo) {
+    try {
+      r.status = 'sending'; r.msg = 'odosielam…'; render();
+      const res = await api('submit', { id: r.id, draft: { ...r.draft, order_id: r.draft.order_id || 'none' } });
+      r.status = 'sent'; r.checked = false;
+      r.msg = 'vo FLOWii' + (res.categoryMissing ? ' (chýba kategória)' : '') + (res.fileError ? ' (fotka neuložená)' : '');
+    } catch (e) { r.status = 'ready'; r.msg = 'chyba: ' + e.message; }
+    render();
+  }
+  $('#sendBtn').disabled = false;
+}
+
+function orderOptions(sel) {
+  const d = sel || '';
+  return ['<option value="">— bez zákazky —</option>', ...orders.map((o) => `<option value="${esc(o.id)}" ${o.id === d ? 'selected' : ''}>${esc(o.name)}${o.partner ? ' – ' + esc(o.partner) : ''}</option>`)].join('');
+}
+
+function render() {
+  const done = rows.filter((r) => r.status === 'sent').length;
+  const ready = rows.filter((r) => r.status === 'ready').length;
+  const work = rows.filter((r) => r.status === 'waiting' || r.status === 'working').length;
+  $('#progress').textContent = rows.length ? `Spolu ${rows.length} · spracúvam ${work} · pripravené ${ready} · odoslané ${done}` : '';
+  $('#rows').innerHTML = rows.map((r) => {
+    const d = r.draft;
+    const editable = r.status === 'ready';
+    const pill = { waiting: '', working: '', ready: d.confidence === 'nizka' || r.duplicate ? 'low' : 'ok', sending: '', sent: 'ok', error: 'err' }[r.status];
+    return `<tr data-key="${r.key}">
+      <td><input type="checkbox" data-f="checked" ${r.checked ? 'checked' : ''} ${editable ? '' : 'disabled'}></td>
+      <td>${r.preview ? `<img class="thumb" src="${r.preview}" alt="" data-zoom>` : esc(r.file.name)}</td>
+      <td><input data-f="supplier_name" value="${esc(d.supplier_name || '')}" ${editable ? '' : 'disabled'}><div class="muted">${esc(d.description || '')}</div></td>
+      <td><input type="date" data-f="issue_date" value="${esc(d.issue_date || '')}" ${editable ? '' : 'disabled'}></td>
+      <td><input type="number" step="0.01" data-f="total_with_vat" value="${d.total_with_vat ?? ''}" style="width:110px" ${editable ? '' : 'disabled'}></td>
+      <td><select data-f="category" ${editable ? '' : 'disabled'}>${Object.entries(CAT).map(([k, v]) => `<option value="${k}" ${d.category === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+      <td><select data-f="order_id" ${editable ? '' : 'disabled'}>${orderOptions(d.order_id)}</select></td>
+      <td><span class="pill ${pill}">${esc(r.msg)}</span>${r.duplicate ? `<div class="muted">už odoslané ${new Date(r.duplicate.sentAt).toLocaleDateString('sk-SK')}</div>` : ''}</td>
+    </tr>`;
+  }).join('');
+}
+
+document.addEventListener('change', (e) => {
+  const tr = e.target.closest('tr[data-key]');
+  if (!tr) return;
+  const r = rows.find((x) => x.key === tr.dataset.key);
+  const f = e.target.dataset.f;
+  if (f === 'checked') r.checked = e.target.checked;
+  else if (f === 'total_with_vat') r.draft.total_with_vat = e.target.value === '' ? null : Number(e.target.value);
+  else r.draft[f] = e.target.value || null;
+});
+document.addEventListener('click', (e) => {
+  if (e.target.matches('[data-zoom]')) window.open(e.target.src, '_blank');
+});
+
+init();
+
+</script>
+</body>
+</html>
