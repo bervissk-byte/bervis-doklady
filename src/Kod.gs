@@ -794,7 +794,7 @@ var EXTRACTION_SCHEMA = {
     order_id: nullable_('string', 'ID zákazky zo zoznamu alebo null'),
     order_candidates: { type: 'array', items: { type: 'string' }, description: 'ID max 3 najpravdepodobnejších zákaziek zo zoznamu, od najlepšej; aj keď si nie si istý' },
     items: {
-      type: 'array', description: 'VŠETKY položky z dokladu v poradí ako na doklade (pri bločku môže byť prázdne)',
+      type: 'array', description: 'VŠETKY položky z dokladu v poradí ako na doklade, aj pri bločku (pri palive druh paliva, litre a cena za liter)',
       items: {
         type: 'object', additionalProperties: false,
         properties: {
@@ -803,8 +803,10 @@ var EXTRACTION_SCHEMA = {
           unit: nullable_('string', 'merná jednotka ako na doklade, napr. ks, m2, kg, bal, hod'),
           unit_price: { type: 'number', description: 'jednotková cena BEZ DPH (po zľave)' },
           vat_rate: { type: 'number', description: 'sadzba DPH v %, napr. 23' },
+          unit_price_with_vat: nullable_('number', 'jednotková cena S DPH presne ako na doklade (napr. cena za liter na bločku)'),
+          line_total_with_vat: nullable_('number', 'suma riadku S DPH presne ako na doklade'),
         },
-        required: ['name', 'quantity', 'unit', 'unit_price', 'vat_rate'],
+        required: ['name', 'quantity', 'unit', 'unit_price', 'vat_rate', 'unit_price_with_vat', 'line_total_with_vat'],
       },
     },
     reason: { type: 'string', description: 'jedna veta prečo táto kategória a zákazka' },
@@ -834,7 +836,7 @@ var SYSTEM_PROMPT = 'Si účtovný asistent slovenskej stavebnej firmy BERVIS (z
   '- material: všetok materiál (izolanty, polystyrén, minerálna vlna, kotvy, hmoždinky, lepidlá, omietky, sieťky, stavebniny, farby) a tiež dodávatelia lešenia – prenájom a montáž lešenia.\n' +
   '- rezia: všetko ostatné – leasingy, telefóny, internet, právne a marketingové služby, tonery, papier, kopírovanie, PHM a servis áut, poštovné, živnostenské a iné poplatky, kancelária, softvér, poistenie.\n' +
   'PHM (nafta, benzín, AdBlue, tankovanie) = rezia a is_fuel = true; ak je na doklade EČV/ŠPZ auta, daj ju do vehicle_plate.\n' +
-  'Pri faktúre vypíš do items VŠETKY položky (názov, množstvo, jednotka, jednotková cena bez DPH po zľave, sadzba DPH). Nevynechaj žiadnu.\n' +
+  'Pri faktúre aj bločku vypíš do items VŠETKY položky (názov, množstvo, jednotka, jednotková cena bez DPH po zľave, sadzba DPH, jednotková cena s DPH a suma riadku s DPH presne ako na doklade). Pri palive: druh paliva, litre, cena za liter. Nevynechaj žiadnu.\n' +
   'Ak faktúra obsahuje prácu aj materiál, rozhodni podľa väčšej časti sumy. Do reason napíš krátko prečo.\n' +
   'Zákazku priraď len vtedy, keď to z dokladu alebo z doterajších rozhodnutí rozumne vyplýva (adresa stavby, meno klienta, poznámka, rovnaký dodávateľ ako predtým). Inak order_id = null.\n' +
   'Dátumy vráť ako YYYY-MM-DD. Sumy ako čísla s bodkou. Ak údaj nevidno, daj null. Nevymýšľaj si.';
@@ -970,8 +972,11 @@ function submit_(p) {
   if (base == null && total != null) base = rate != null ? Math.round((total / (1 + rate / 100)) * 100) / 100 : total;
 
   var docLabel = { faktura: 'Faktúra', blocek: 'Bloček', mzdy: 'Mzdy', ine: 'Doklad' }[d.doc_type] || 'Doklad';
-  var purpose = [docLabel, d.document_number, d.supplier_name, car ? (d.is_fuel ? 'PHM ' : 'auto ') + car.plate : null].filter(Boolean).join(' ').slice(0, 250) || 'Doklad z mobilu';
-  var note = [d.description, car ? 'Auto: ' + car.plate + (car.label ? ' ' + car.label : '') : null, d.supplier_ico ? 'IČO: ' + d.supplier_ico : null, d.variable_symbol ? 'VS: ' + d.variable_symbol : null,
+  var purpose = (d.is_fuel
+    ? ['PHM', car ? car.plate : null, d.supplier_name ? '– ' + d.supplier_name : null]
+    : [docLabel, d.document_number, d.supplier_name, car ? 'auto ' + car.plate : null]).filter(Boolean).join(' ').slice(0, 250) || 'Doklad z mobilu';
+  var receiptItems = receiptItemsText_(d);
+  var note = [receiptItems ? 'Položky: ' + receiptItems : null, d.document_number ? 'Doklad č. ' + d.document_number : null, d.description, car ? 'Auto: ' + car.plate + (car.label ? ' ' + car.label : '') : null, d.supplier_ico ? 'IČO: ' + d.supplier_ico : null, d.variable_symbol ? 'VS: ' + d.variable_symbol : null,
     'Kategória: ' + (CATEGORIES[d.category] || d.category), d.note || null, 'Zapísané aplikáciou Doklady'].filter(Boolean).join(' | ');
 
   // Zámok bráni dvojitému zápisu pri rýchlom dvojkliku
@@ -1099,6 +1104,20 @@ function rootFolder_() {
 function subFolder_(parent, name) {
   var it = parent.getFoldersByName(name);
   return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+
+/** Položky bločku do poznámky: „Natural 95: 25,5 l × 1,589 € = 40,52 €“ (ceny s DPH ako na doklade). */
+function receiptItemsText_(d) {
+  var eur = function (n, dec) { return Number(n).toFixed(dec || 2).replace('.', ',') + ' €'; };
+  var num = function (n) { return String(Math.round(Number(n) * 1000) / 1000).replace('.', ','); };
+  return (d.items || []).filter(function (it) { return it && it.name; }).map(function (it) {
+    var q = Number(it.quantity) || 1;
+    var rate = it.vat_rate != null ? Number(it.vat_rate) : (d.main_vat_rate != null ? Number(d.main_vat_rate) : 0);
+    var unit = it.unit_price_with_vat != null ? Number(it.unit_price_with_vat) : (it.unit_price != null ? Number(it.unit_price) * (1 + rate / 100) : null);
+    var tot = it.line_total_with_vat != null ? Number(it.line_total_with_vat) : (unit != null ? q * unit : null);
+    var unitDec = unit != null && Math.round(unit * 100) !== Math.round(unit * 1000) / 10 ? 3 : 2;
+    return it.name + ': ' + num(q) + ' ' + (it.unit || 'ks') + (unit != null ? ' × ' + eur(unit, unitDec) : '') + (tot != null ? ' = ' + eur(tot) : '');
+  }).join('; ');
 }
 
 function archive_(entry, d, order, purpose) {
