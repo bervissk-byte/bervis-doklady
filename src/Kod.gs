@@ -489,7 +489,7 @@ function lookups_(force) {
   var cache = CacheService.getScriptCache();
   if (!force) {
     var hit = cache.get('flowii_lookups');
-    if (hit) return JSON.parse(hit);
+    if (hit) { var parsed = JSON.parse(hit); if (parsed.cars) return parsed; }
   }
   var c = cfg_();
   if (!c.flowiiApiKey || !c.flowiiUser || !c.flowiiPassword) return { orders: [], categories: [], currencyId: null };

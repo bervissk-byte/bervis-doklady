@@ -471,7 +471,7 @@ async function handleFile(file) {
     busy('Pripravujem fotku…');
     const prepared = await prepareFile(file);
     busy('Čítam doklad…');
-    const [r, l] = await Promise.all([Doklady.analyzeRetry({ fileBase64: prepared.fileBase64, mediaType: prepared.mediaType }, (sec, n) => busy(`Google je preťažený, skúšam znova o ${sec} s (pokus ${n + 1})…`)), state.orders.length ? null : api('lookups').catch(() => null)]);
+    const [r, l] = await Promise.all([Doklady.analyzeRetry({ fileBase64: prepared.fileBase64, mediaType: prepared.mediaType }, (sec, n) => busy(`Google je preťažený, skúšam znova o ${sec} s (pokus ${n + 1})…`)), api('lookups').catch(() => null)]);
     if (l) { state.orders = l.orders; state.cars = l.cars || []; }
     state.current = { id: r.id, draft: { ...r.extraction } };
     renderAssign();
@@ -643,7 +643,18 @@ async function submit(orderId) {
     state.current = null;
     show('done');
     say(r.orderName ? `Uložené k zákazke ${r.orderName}` : 'Uložené');
-  } catch (e) { fail(e, () => { show('assign'); }); }
+  } catch (e) {
+    if (/auto/i.test(e.message || '')) {
+      // server pozná autá, klient ešte nie – načítaj ich a ukáž výber
+      try { const l = await api('lookups', { refresh: true }); state.orders = l.orders; state.cars = l.cars || []; } catch {}
+      show('assign'); renderAssign();
+      $('#carBox').classList.remove('need'); void $('#carBox').offsetWidth; $('#carBox').classList.add('need');
+      $('#carBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      say('Ktoré auto?');
+      return;
+    }
+    fail(e, () => { show('assign'); });
+  }
 }
 
 // ---------- Nastavenia ----------
