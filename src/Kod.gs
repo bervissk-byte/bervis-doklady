@@ -11,7 +11,7 @@ var MODEL = 'claude-opus-5-5';
 var ROOT_FOLDER = 'Doklady';
 var CATEGORIES = { material: 'Materiál', rezia: 'Réžia', mzdy: 'Mzdy' };
 var SECRET_FIELDS = ['flowiiApiKey', 'flowiiPassword', 'geminiApiKey', 'anthropicApiKey', 'appPin'];
-var PLAIN_FIELDS = ['flowiiUser', 'flowiiCompanyId', 'geminiModel', 'rules', 'categoryMap'];
+var PLAIN_FIELDS = ['flowiiUser', 'flowiiCompanyId', 'geminiModel', 'rules', 'categoryMap', 'carMap'];
 var GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 var FLOWII_BASE = 'https://api.flowii.com';
 var JSONAPI = 'application/vnd.api+json';
@@ -104,7 +104,7 @@ var ACTIONS = {
   },
   lookups: function (p) {
     var l = lookups_(p && p.refresh);
-    return { orders: l.orders, categories: CATEGORIES };
+    return { orders: l.orders, categories: CATEGORIES, cars: (l.cars || []).map(function (x) { return { plate: x.plate, label: x.label || '' }; }) };
   },
   analyze: function (p) { return analyze_(p); },
   voice: function (p) { return voice_(p); },
@@ -134,6 +134,7 @@ function publicCfg_(c) {
   out.flowiiCompanyId = c.flowiiCompanyId || '';
   out.geminiModel = c.geminiModel || '';
   out.rules = c.rules || '';
+  out.carMap = c.carMap || DEFAULT_CARS;
   out.categoryMap = c.categoryMap || {};
   return out;
 }
@@ -284,7 +285,7 @@ function flowii_() {
   function categoriesFromExpenses() {
     var props = PropertiesService.getScriptProperties();
     var cached = props.getProperty('expenseCatsCache');
-    if (cached) { try { var cc = JSON.parse(cached); if (cc.t > Date.now() - 30 * 24 * 3600 * 1000 && cc.list.length) return cc.list; } catch (e) {} }
+    if (cached) { try { var cc = JSON.parse(cached); if (cc.t > Date.now() - 30 * 24 * 3600 * 1000 && cc.list.length && cc.subs) return cc.list; } catch (e) {} }
     var ids = [];
     for (var page = 0; page < 2 && ids.length < 40; page++) {
       var r = request('GET', '/cashflow', { query: { 'filter[type]': 2, 'page[number]': page } });
@@ -298,7 +299,7 @@ function flowii_() {
       return { url: FLOWII_BASE + '/cashflow/' + id + '?companyId=' + cid, method: 'get', muteHttpExceptions: true,
         headers: { 'Api-Key': c.flowiiApiKey, Authorization: 'Bearer ' + token(false), Accept: JSONAPI } };
     });
-    var seen = {}, list = [];
+    var seen = {}, list = [], subs = [];
     var responses = [];
     for (var b = 0; b < reqs.length; b += 50) responses = responses.concat(UrlFetchApp.fetchAll(reqs.slice(b, b + 50)));
     responses.forEach(function (res) {
@@ -307,14 +308,18 @@ function flowii_() {
       var catId = (((j.data || {}).relationships || {}).category || {}).data;
       (j.included || []).forEach(function (inc) {
         if (inc.type !== 'cash-flow-category' || seen[inc.id]) return;
-        // podkategórie (napr. EČV auta) preskočíme, nadradenú kategóriu (RÉŽIA) zoberieme
-        if (inc.relationships && inc.relationships.parent && inc.relationships.parent.data) return;
         seen[inc.id] = true;
+        // podkategórie (napr. EČV auta pri RÉŽII) si odložíme zvlášť
+        if (inc.relationships && inc.relationships.parent && inc.relationships.parent.data) {
+          subs.push({ id: String(inc.id), name: (inc.attributes || {}).name || '', parentId: String(inc.relationships.parent.data.id) });
+          return;
+        }
         list.push({ id: String(inc.id), name: (inc.attributes || {}).name || ('Kategória ' + inc.id), type: 2 });
       });
     });
     list.sort(function (a, b) { return a.name.localeCompare(b.name, 'sk'); });
-    if (list.length) props.setProperty('expenseCatsCache', JSON.stringify({ t: Date.now(), list: list }));
+    subs.sort(function (a, b) { return a.name.localeCompare(b.name, 'sk'); });
+    if (list.length) props.setProperty('expenseCatsCache', JSON.stringify({ t: Date.now(), list: list, subs: subs }));
     return list.length ? list : null;
   }
 
@@ -391,6 +396,12 @@ function flowii_() {
     if (map[k]) return map[k];
     for (var a in alias) if (alias[a].indexOf(k) >= 0) { for (var i = 0; i < alias[a].length; i++) if (map[alias[a][i]]) return map[alias[a][i]]; }
     return map.ks || map.kus || Object.keys(map).map(function (x) { return map[x]; })[0] || null;
+  }
+
+  function documentSubCategories() {
+    var r = request('GET', '/documentcategories', { query: { documentType: 7 } });
+    return ((r && r.data) || []).filter(function (x) { return x.relationships && x.relationships.parent && x.relationships.parent.data; })
+      .map(function (x) { return { id: String(x.id), name: (x.attributes || {}).name || '', parentId: String(x.relationships.parent.data.id) }; });
   }
 
   function documentCategories() {
@@ -471,7 +482,7 @@ function flowii_() {
   }
 
   return { request: request, companies: companies, companyId: companyId, orders: orders, expenseCategories: expenseCategories, currencyId: currencyId, createExpense: createExpense,
-    companyDataId: companyDataId, selfUserId: selfUserId, unitId: unitId, documentCategories: documentCategories, numberingSequence: numberingSequence, findPartner: findPartner, createPartner: createPartner, partnerInvoices: partnerInvoices, createInvoice: createInvoice };
+    companyDataId: companyDataId, selfUserId: selfUserId, unitId: unitId, documentCategories: documentCategories, documentSubCategories: documentSubCategories, numberingSequence: numberingSequence, findPartner: findPartner, createPartner: createPartner, partnerInvoices: partnerInvoices, createInvoice: createInvoice };
 }
 
 function lookups_(force) {
@@ -484,9 +495,55 @@ function lookups_(force) {
   if (!c.flowiiApiKey || !c.flowiiUser || !c.flowiiPassword) return { orders: [], categories: [], currencyId: null };
   var f = flowii_();
   var l = { orders: f.orders(), categories: f.expenseCategories(), currencyId: f.currencyId('EUR') };
+  l.cars = cars_(l.categories);
   var s = JSON.stringify(l);
   if (s.length < 95000) cache.put('flowii_lookups', s, 300);
   return l;
+}
+
+/** Firemné autá = podkategórie RÉŽIE vo FLOWii (EČV). Ručne sa dajú doplniť v Nastaveniach riadkami „EČV“ alebo „EČV=ID podkategórie“. */
+var DEFAULT_CARS = 'AA610XR Toyota Proace City Verso\nAA054TI Toyota Proace MAX = 487406\nAA062TI Toyota Corolla = 487404';
+
+function cars_(categories) {
+  var c = cfg_(), out = [], seen = {};
+  var subs = [];
+  try { subs = (JSON.parse(PropertiesService.getScriptProperties().getProperty('expenseCatsCache') || '{}').subs) || []; } catch (e) {}
+  var rezId = categoryId_('rezia', categories);
+  var key = function (x) { return norm_(x).replace(/[^a-z0-9]/g, ''); };
+  String(c.carMap || DEFAULT_CARS).split(/[\n;]+/).forEach(function (line) {
+    var parts = line.split('='), left = (parts[0] || '').trim().split(/\s+/), plate = left.shift() || '', label = left.join(' '), id = (parts[1] || '').trim();
+    if (!plate || seen[key(plate)]) return;
+    if (!id) subs.forEach(function (sc) { if (!id && key(sc.name).indexOf(key(plate)) >= 0) id = sc.id; });
+    seen[key(plate)] = true; out.push({ plate: plate.toUpperCase(), label: label, id: id || null });
+  });
+  subs.forEach(function (sc) {
+    if (rezId && sc.parentId !== String(rezId)) return;
+    var plate = (String(sc.name).match(/[A-Z]{2}\s?\d{3}\s?[A-Z]{2}/i) || [sc.name])[0].replace(/\s/g, '').toUpperCase();
+    if (seen[key(plate)]) return;
+    seen[key(plate)] = true; out.push({ plate: plate, label: '', id: sc.id });
+  });
+  return out;
+}
+
+function car_(l, plate) {
+  if (!plate) return null;
+  var k = norm_(plate).replace(/[^a-z0-9]/g, '');
+  var hit = null;
+  (l.cars || []).forEach(function (x) { if (!hit && norm_(x.plate).replace(/[^a-z0-9]/g, '') === k) hit = x; });
+  return hit || { plate: String(plate).toUpperCase(), label: '', id: null };
+}
+
+/** Podkategória prijatej faktúry pre auto (podľa EČV v názve), inak null. */
+function docCarCategoryId_(plate, f) {
+  var props = PropertiesService.getScriptProperties();
+  var map = {};
+  try { map = JSON.parse(props.getProperty('docCarMap') || '{}'); } catch (e) {}
+  var k = norm_(plate).replace(/[^a-z0-9]/g, '');
+  if (map[k]) return map[k];
+  var hit = null;
+  f.documentSubCategories().forEach(function (x) { if (!hit && norm_(x.name).replace(/[^a-z0-9]/g, '').indexOf(k) >= 0) hit = x.id; });
+  if (hit) { map[k] = hit; props.setProperty('docCarMap', JSON.stringify(map)); }
+  return hit;
 }
 
 function norm_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
@@ -704,6 +761,8 @@ var EXTRACTION_SCHEMA = {
     currency: { type: 'string', description: 'napr. EUR' },
     description: { type: 'string', description: 'krátko čo sa kúpilo, max 80 znakov, po slovensky' },
     category: { type: 'string', enum: ['material', 'rezia', 'mzdy'] },
+    is_fuel: { type: 'boolean', description: 'true = doklad je za PHM (nafta, benzín, AdBlue, tankovanie)' },
+    vehicle_plate: nullable_('string', 'EČV/ŠPZ auta, ak je na doklade (napr. pri tankovaní), bez medzier'),
     order_id: nullable_('string', 'ID zákazky zo zoznamu alebo null'),
     order_candidates: { type: 'array', items: { type: 'string' }, description: 'ID max 3 najpravdepodobnejších zákaziek zo zoznamu, od najlepšej; aj keď si nie si istý' },
     items: {
@@ -723,7 +782,7 @@ var EXTRACTION_SCHEMA = {
     reason: { type: 'string', description: 'jedna veta prečo táto kategória a zákazka' },
     confidence: { type: 'string', enum: ['vysoka', 'stredna', 'nizka'] },
   },
-  required: ['doc_type', 'supplier_name', 'supplier_ico', 'supplier_dic', 'supplier_ic_dph', 'document_number', 'variable_symbol', 'issue_date', 'due_date', 'taxable_date', 'payment_date', 'paid', 'total_with_vat', 'total_without_vat', 'vat_amount', 'main_vat_rate', 'currency', 'description', 'category', 'order_id', 'order_candidates', 'items', 'reason', 'confidence'],
+  required: ['doc_type', 'supplier_name', 'supplier_ico', 'supplier_dic', 'supplier_ic_dph', 'document_number', 'variable_symbol', 'issue_date', 'due_date', 'taxable_date', 'payment_date', 'paid', 'total_with_vat', 'total_without_vat', 'vat_amount', 'main_vat_rate', 'currency', 'description', 'category', 'is_fuel', 'vehicle_plate', 'order_id', 'order_candidates', 'items', 'reason', 'confidence'],
 };
 
 var VOICE_SCHEMA = {
@@ -746,6 +805,7 @@ var SYSTEM_PROMPT = 'Si účtovný asistent slovenskej stavebnej firmy BERVIS (z
   '- mzdy: platba IBA za prácu – faktúry subdodávateľov za prácu/montáž zateplenia, odvody do poisťovní, výplaty a hotovostné platby brigádnikom.\n' +
   '- material: všetok materiál (izolanty, polystyrén, minerálna vlna, kotvy, hmoždinky, lepidlá, omietky, sieťky, stavebniny, farby) a tiež dodávatelia lešenia – prenájom a montáž lešenia.\n' +
   '- rezia: všetko ostatné – leasingy, telefóny, internet, právne a marketingové služby, tonery, papier, kopírovanie, PHM a servis áut, poštovné, živnostenské a iné poplatky, kancelária, softvér, poistenie.\n' +
+  'PHM (nafta, benzín, AdBlue, tankovanie) = rezia a is_fuel = true; ak je na doklade EČV/ŠPZ auta, daj ju do vehicle_plate.\n' +
   'Pri faktúre vypíš do items VŠETKY položky (názov, množstvo, jednotka, jednotková cena bez DPH po zľave, sadzba DPH). Nevynechaj žiadnu.\n' +
   'Ak faktúra obsahuje prácu aj materiál, rozhodni podľa väčšej časti sumy. Do reason napíš krátko prečo.\n' +
   'Zákazku priraď len vtedy, keď to z dokladu alebo z doterajších rozhodnutí rozumne vyplýva (adresa stavby, meno klienta, poznámka, rovnaký dodávateľ ako predtým). Inak order_id = null.\n' +
@@ -781,7 +841,7 @@ function analyze_(p) {
   var history = history_();
   var extraction;
   if (c.geminiApiKey || c.anthropicApiKey) {
-    var text = 'Zákazky vo FLOWii:\n' + ordersText_(l.orders) + '\n\nDoterajšie rozhodnutia používateľa (uč sa z nich):\n' + historyText_(history) + '\n\n' +
+    var text = 'Zákazky vo FLOWii:\n' + ordersText_(l.orders) + '\n\n' + ((l.cars || []).length ? 'Firemné autá (EČV): ' + l.cars.map(function (x) { return x.plate + (x.label ? ' ' + x.label : ''); }).join(', ') + '\n\n' : '') + 'Doterajšie rozhodnutia používateľa (uč sa z nich):\n' + historyText_(history) + '\n\n' +
       (c.rules ? 'Pravidlá od používateľa:\n' + c.rules + '\n\n' : '') +
       'Dnešný dátum: ' + Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd') + '. Vyčítaj doklad a zatrieď ho.';
     try {
@@ -867,6 +927,14 @@ function submit_(p) {
   var order = null;
   l.orders.forEach(function (o) { if (o.id === orderId) order = o; });
   var catId = categoryId_(d.category, l.categories);
+  // PHM / autá: podkategória RÉŽIE podľa EČV
+  var car = null;
+  if (d.category === 'rezia') {
+    var plate = d.car != null ? String(d.car) : null;
+    if (plate === null && d.vehicle_plate && (l.cars || []).some(function (x) { return norm_(x.plate) === norm_(String(d.vehicle_plate).replace(/\s/g, '')); })) plate = String(d.vehicle_plate).replace(/\s/g, '');
+    if (plate === null && d.is_fuel && (l.cars || []).length) throw new Error('Vyberte, ktoré auto (PHM).');
+    if (plate) { car = car_(l, plate); if (car.id) catId = car.id; }
+  }
 
   var total = d.total_with_vat != null && d.total_with_vat !== '' ? Number(d.total_with_vat) : null;
   var base = d.total_without_vat != null ? Number(d.total_without_vat) : null;
@@ -874,8 +942,8 @@ function submit_(p) {
   if (base == null && total != null) base = rate != null ? Math.round((total / (1 + rate / 100)) * 100) / 100 : total;
 
   var docLabel = { faktura: 'Faktúra', blocek: 'Bloček', mzdy: 'Mzdy', ine: 'Doklad' }[d.doc_type] || 'Doklad';
-  var purpose = [docLabel, d.document_number, d.supplier_name].filter(Boolean).join(' ').slice(0, 250) || 'Doklad z mobilu';
-  var note = [d.description, d.supplier_ico ? 'IČO: ' + d.supplier_ico : null, d.variable_symbol ? 'VS: ' + d.variable_symbol : null,
+  var purpose = [docLabel, d.document_number, d.supplier_name, car ? (d.is_fuel ? 'PHM ' : 'auto ') + car.plate : null].filter(Boolean).join(' ').slice(0, 250) || 'Doklad z mobilu';
+  var note = [d.description, car ? 'Auto: ' + car.plate + (car.label ? ' ' + car.label : '') : null, d.supplier_ico ? 'IČO: ' + d.supplier_ico : null, d.variable_symbol ? 'VS: ' + d.variable_symbol : null,
     'Kategória: ' + (CATEGORIES[d.category] || d.category), d.note || null, 'Zapísané aplikáciou Doklady'].filter(Boolean).join(' | ');
 
   // Zámok bráni dvojitému zápisu pri rýchlom dvojkliku
@@ -906,7 +974,7 @@ function submit_(p) {
         issueDate: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'), dueDate: d.due_date, deliveryDate: d.taxable_date || null,
         variableSymbol: d.variable_symbol || d.document_number || null,
         currencyId: l.currencyId, companyDataId: cdId, userId: f.selfUserId(), numberingId: cdId ? f.numberingSequence(cdId) : null, partnerId: partnerId,
-        categoryId: docCategoryId_(d.category, f), orderId: orderId,
+        categoryId: (car && docCarCategoryId_(car.plate, f)) || docCategoryId_(d.category, f), orderId: orderId,
         itemName: ([d.description, d.document_number ? 'faktúra č. ' + d.document_number : null].filter(Boolean).join(', ') || 'Prijatá faktúra').slice(0, 200),
         amount: total != null ? total : base, priceWithVat: total != null, vatRate: rate,
         items: invoiceItems_(d, total, base), serialNr: d.document_number || null,

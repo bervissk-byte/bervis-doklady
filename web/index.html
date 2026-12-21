@@ -77,6 +77,10 @@
       <button class="cat" data-cat="rezia">🏢<br>Réžia</button>
       <button class="cat" data-cat="mzdy">👷<br>Mzdy</button>
     </div>
+    <div id="carBox" class="paidbox" hidden>
+      <p class="paidq" id="carQ">Ktoré auto?</p>
+      <div class="cars" id="carBtns"></div>
+    </div>
     <h1 class="prompt">Pridel zákazku</h1>
     <div id="candidates" class="stack"></div>
     <button id="micBtn" class="btn mic huge">🎤 Povedz zákazku</button>
@@ -148,6 +152,7 @@
       <label>Anthropic API kľúč <small>(nepovinné, namiesto Gemini)</small><input id="anthropicApiKey" type="password" autocomplete="off"></label>
       <button id="testAi" class="btn secondary" type="button">Otestovať rozpoznávanie</button>
       <label>Vlastné pravidlá zatrieďovania <small>(napr. „Tankovanie vždy réžia“, „Hornbach Senec = zákazka Novák“)</small><textarea id="rules" rows="3"></textarea></label>
+      <label>Firemné autá <small>(jedno na riadok: EČV a názov, napr. „AA054TI Toyota Proace MAX“; voliteľne „= ID podkategórie“)</small><textarea id="carMap" rows="3" placeholder="AA610XR Toyota Proace City Verso&#10;AA054TI Toyota Proace MAX = 487406&#10;AA062TI Toyota Corolla = 487404"></textarea></label>
     </fieldset>
     <fieldset>
       <legend>Kategórie výdavkov vo FLOWii</legend>

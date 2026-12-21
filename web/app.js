@@ -1,6 +1,6 @@
 const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl } = window.Doklady;
 
-const state = { orders: [], current: null, lastFile: null, status: null };
+const state = { orders: [], cars: [], current: null, lastFile: null, status: null };
 const screens = ['pinScreen', 'home', 'busy', 'assign', 'done', 'error', 'settings'];
 
 function show(id) {
@@ -76,7 +76,7 @@ async function start() {
     try { await api('getSettings'); } catch (e) { if (e.needPin || e.needSetup) return showPin(e); throw e; }
     $('#setupHint').hidden = state.status.flowiiReady && state.status.aiReady;
     show('home');
-    api('lookups').then((l) => (state.orders = l.orders)).catch(() => {});
+    api('lookups').then((l) => { state.orders = l.orders; state.cars = l.cars || []; }).catch(() => {});
   } catch (e) { fail(e, start); }
 }
 
@@ -97,7 +97,7 @@ async function handleFile(file) {
     const prepared = await prepareFile(file);
     busy('Čítam doklad…');
     const [r, l] = await Promise.all([Doklady.analyzeRetry({ fileBase64: prepared.fileBase64, mediaType: prepared.mediaType }, (sec, n) => busy(`Google je preťažený, skúšam znova o ${sec} s (pokus ${n + 1})…`)), state.orders.length ? null : api('lookups').catch(() => null)]);
-    if (l) state.orders = l.orders;
+    if (l) { state.orders = l.orders; state.cars = l.cars || []; }
     state.current = { id: r.id, draft: { ...r.extraction } };
     renderAssign();
     show('assign');
@@ -128,6 +128,15 @@ function renderAssign() {
   $('#eSupplier').value = d.supplier_name || '';
   $('#eNote').value = d.note || '';
   const fa = d.target === 'faktura';
+  const plate = (x) => String(x || '').replace(/\s/g, '').toUpperCase();
+  if (d.car === undefined && d.vehicle_plate && state.cars.some((c) => c.plate === plate(d.vehicle_plate))) d.car = plate(d.vehicle_plate);
+  const showCars = d.category === 'rezia' && state.cars.length > 0;
+  $('#carBox').hidden = !showCars;
+  $('#carBox').classList.toggle('ask', showCars && d.is_fuel && d.car === undefined);
+  $('#carQ').textContent = d.is_fuel ? 'PHM – ktoré auto?' : 'Týka sa to auta?';
+  $('#carBtns').innerHTML = state.cars.map((c) => `<button class="carb ${d.car === c.plate ? 'on' : ''}" data-car="${esc(c.plate)}"><b>${esc(c.plate)}</b>${c.label ? `<small>${esc(c.label)}</small>` : ''}</button>`).join('')
+    + `<button class="carb ${d.car === '' ? 'on' : ''}" data-car="">Žiadne auto</button>`;
+  $('#carBtns').querySelectorAll('[data-car]').forEach((b) => b.addEventListener('click', () => { d.car = b.dataset.car; renderAssign(); }));
   $('#paidBox').hidden = !fa;
   $('#paidBox').classList.toggle('ask', fa && typeof d.paid !== 'boolean');
   document.querySelectorAll('.paid').forEach((b) => b.classList.toggle('on', (b.dataset.paid === 'yes' && d.paid === true) || (b.dataset.paid === 'no' && d.paid === false)));
@@ -234,6 +243,12 @@ async function submit(orderId) {
     say('Je faktúra zaplatená?');
     return;
   }
+  if (cur.draft.category === 'rezia' && cur.draft.is_fuel && state.cars.length && cur.draft.car === undefined) {
+    $('#carBox').classList.remove('need'); void $('#carBox').offsetWidth; $('#carBox').classList.add('need');
+    $('#carBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    say('Ktoré auto?');
+    return;
+  }
   if (cur.draft.target === 'faktura' && cur.draft.paid === true && !cur.draft.payment_date) { $('#ePaidDate').focus(); say('Zadaj dátum úhrady'); return; }
   try {
     busy('Ukladám do FLOWii…');
@@ -265,6 +280,7 @@ async function loadSettings() {
     $('#flowiiCompanyId').value = s.flowiiCompanyId || '';
     $('#geminiModel').value = s.geminiModel || '';
     $('#rules').value = s.rules || '';
+    $('#carMap').value = s.carMap || '';
     $('#apiUrlSetting').value = getApiUrl();
     $('#apiUrlSettingRow').hidden = IN_GAS;
     state.categoryMap = s.categoryMap || {};
@@ -284,7 +300,7 @@ function fillCatSelects(categories) {
 function setupSettings() {
   async function saveAll() {
     const body = {};
-    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'geminiApiKey', 'geminiModel', 'anthropicApiKey', 'appPin', 'rules']) body[k] = $('#' + k).value;
+    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'geminiApiKey', 'geminiModel', 'anthropicApiKey', 'appPin', 'rules', 'carMap']) body[k] = $('#' + k).value;
     if (!IN_GAS && $('#apiUrlSetting').value.trim()) setApiUrl($('#apiUrlSetting').value);
     body.categoryMap = { material: $('#catMaterial').value, rezia: $('#catRezia').value, mzdy: $('#catMzdy').value };
     await api('saveSettings', body);

@@ -105,6 +105,12 @@ table.bulk img.thumb { width: 56px; height: 56px; object-fit: cover; border-radi
 @keyframes pulse { 50% { transform: scale(1.03); } }
 select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
 .paidbox.ask .paidq::after { content: " Vyberte, prosím."; color: #b45309; }
+.cars { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.carb { font: inherit; padding: 12px 8px; border-radius: 12px; border: 2px solid #cfe3ea; background: #fff; color: #17323B; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.carb small { font-size: 12px; color: #5b7480; }
+.carb.on { border-color: #0078A0; background: #0078A0; color: #fff; }
+.carb.on small { color: #e6f4f9; }
+.paidbox.need { animation: pulse 1s 2; }
 
 </style>
 </head>
@@ -169,6 +175,10 @@ select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
       <button class="cat" data-cat="material">🧱<br>Materiál</button>
       <button class="cat" data-cat="rezia">🏢<br>Réžia</button>
       <button class="cat" data-cat="mzdy">👷<br>Mzdy</button>
+    </div>
+    <div id="carBox" class="paidbox" hidden>
+      <p class="paidq" id="carQ">Ktoré auto?</p>
+      <div class="cars" id="carBtns"></div>
     </div>
     <h1 class="prompt">Pridel zákazku</h1>
     <div id="candidates" class="stack"></div>
@@ -241,6 +251,7 @@ select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
       <label>Anthropic API kľúč <small>(nepovinné, namiesto Gemini)</small><input id="anthropicApiKey" type="password" autocomplete="off"></label>
       <button id="testAi" class="btn secondary" type="button">Otestovať rozpoznávanie</button>
       <label>Vlastné pravidlá zatrieďovania <small>(napr. „Tankovanie vždy réžia“, „Hornbach Senec = zákazka Novák“)</small><textarea id="rules" rows="3"></textarea></label>
+      <label>Firemné autá <small>(jedno na riadok: EČV a názov, napr. „AA054TI Toyota Proace MAX“; voliteľne „= ID podkategórie“)</small><textarea id="carMap" rows="3" placeholder="AA610XR Toyota Proace City Verso&#10;AA054TI Toyota Proace MAX = 487406&#10;AA062TI Toyota Corolla = 487404"></textarea></label>
     </fieldset>
     <fieldset>
       <legend>Kategórie výdavkov vo FLOWii</legend>
@@ -364,7 +375,7 @@ window.Doklady = (() => {
   <script>
 const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl } = window.Doklady;
 
-const state = { orders: [], current: null, lastFile: null, status: null };
+const state = { orders: [], cars: [], current: null, lastFile: null, status: null };
 const screens = ['pinScreen', 'home', 'busy', 'assign', 'done', 'error', 'settings'];
 
 function show(id) {
@@ -440,7 +451,7 @@ async function start() {
     try { await api('getSettings'); } catch (e) { if (e.needPin || e.needSetup) return showPin(e); throw e; }
     $('#setupHint').hidden = state.status.flowiiReady && state.status.aiReady;
     show('home');
-    api('lookups').then((l) => (state.orders = l.orders)).catch(() => {});
+    api('lookups').then((l) => { state.orders = l.orders; state.cars = l.cars || []; }).catch(() => {});
   } catch (e) { fail(e, start); }
 }
 
@@ -461,7 +472,7 @@ async function handleFile(file) {
     const prepared = await prepareFile(file);
     busy('Čítam doklad…');
     const [r, l] = await Promise.all([Doklady.analyzeRetry({ fileBase64: prepared.fileBase64, mediaType: prepared.mediaType }, (sec, n) => busy(`Google je preťažený, skúšam znova o ${sec} s (pokus ${n + 1})…`)), state.orders.length ? null : api('lookups').catch(() => null)]);
-    if (l) state.orders = l.orders;
+    if (l) { state.orders = l.orders; state.cars = l.cars || []; }
     state.current = { id: r.id, draft: { ...r.extraction } };
     renderAssign();
     show('assign');
@@ -492,6 +503,15 @@ function renderAssign() {
   $('#eSupplier').value = d.supplier_name || '';
   $('#eNote').value = d.note || '';
   const fa = d.target === 'faktura';
+  const plate = (x) => String(x || '').replace(/\s/g, '').toUpperCase();
+  if (d.car === undefined && d.vehicle_plate && state.cars.some((c) => c.plate === plate(d.vehicle_plate))) d.car = plate(d.vehicle_plate);
+  const showCars = d.category === 'rezia' && state.cars.length > 0;
+  $('#carBox').hidden = !showCars;
+  $('#carBox').classList.toggle('ask', showCars && d.is_fuel && d.car === undefined);
+  $('#carQ').textContent = d.is_fuel ? 'PHM – ktoré auto?' : 'Týka sa to auta?';
+  $('#carBtns').innerHTML = state.cars.map((c) => `<button class="carb ${d.car === c.plate ? 'on' : ''}" data-car="${esc(c.plate)}"><b>${esc(c.plate)}</b>${c.label ? `<small>${esc(c.label)}</small>` : ''}</button>`).join('')
+    + `<button class="carb ${d.car === '' ? 'on' : ''}" data-car="">Žiadne auto</button>`;
+  $('#carBtns').querySelectorAll('[data-car]').forEach((b) => b.addEventListener('click', () => { d.car = b.dataset.car; renderAssign(); }));
   $('#paidBox').hidden = !fa;
   $('#paidBox').classList.toggle('ask', fa && typeof d.paid !== 'boolean');
   document.querySelectorAll('.paid').forEach((b) => b.classList.toggle('on', (b.dataset.paid === 'yes' && d.paid === true) || (b.dataset.paid === 'no' && d.paid === false)));
@@ -598,6 +618,12 @@ async function submit(orderId) {
     say('Je faktúra zaplatená?');
     return;
   }
+  if (cur.draft.category === 'rezia' && cur.draft.is_fuel && state.cars.length && cur.draft.car === undefined) {
+    $('#carBox').classList.remove('need'); void $('#carBox').offsetWidth; $('#carBox').classList.add('need');
+    $('#carBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    say('Ktoré auto?');
+    return;
+  }
   if (cur.draft.target === 'faktura' && cur.draft.paid === true && !cur.draft.payment_date) { $('#ePaidDate').focus(); say('Zadaj dátum úhrady'); return; }
   try {
     busy('Ukladám do FLOWii…');
@@ -629,6 +655,7 @@ async function loadSettings() {
     $('#flowiiCompanyId').value = s.flowiiCompanyId || '';
     $('#geminiModel').value = s.geminiModel || '';
     $('#rules').value = s.rules || '';
+    $('#carMap').value = s.carMap || '';
     $('#apiUrlSetting').value = getApiUrl();
     $('#apiUrlSettingRow').hidden = IN_GAS;
     state.categoryMap = s.categoryMap || {};
@@ -648,7 +675,7 @@ function fillCatSelects(categories) {
 function setupSettings() {
   async function saveAll() {
     const body = {};
-    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'geminiApiKey', 'geminiModel', 'anthropicApiKey', 'appPin', 'rules']) body[k] = $('#' + k).value;
+    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'geminiApiKey', 'geminiModel', 'anthropicApiKey', 'appPin', 'rules', 'carMap']) body[k] = $('#' + k).value;
     if (!IN_GAS && $('#apiUrlSetting').value.trim()) setApiUrl($('#apiUrlSetting').value);
     body.categoryMap = { material: $('#catMaterial').value, rezia: $('#catRezia').value, mzdy: $('#catMzdy').value };
     await api('saveSettings', body);
