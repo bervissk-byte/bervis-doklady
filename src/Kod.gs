@@ -285,20 +285,22 @@ function flowii_() {
     var cached = props.getProperty('expenseCatsCache');
     if (cached) { try { var cc = JSON.parse(cached); if (cc.t > Date.now() - 6 * 3600 * 1000 && cc.list.length) return cc.list; } catch (e) {} }
     var ids = [];
-    for (var page = 0; page < 3 && ids.length < 60; page++) {
+    for (var page = 0; page < 12 && ids.length < 300; page++) {
       var r = request('GET', '/cashflow', { query: { 'filter[type]': 2, 'page[number]': page } });
       var data = (r && r.data) || [];
       data.forEach(function (x) { if (String((x.attributes || {}).type) === '2') ids.push(String(x.id)); });
       if (!data.length) break;
     }
-    ids = ids.slice(0, 60);
+    ids = ids.slice(0, 300);
     var cid = companyId();
     var reqs = ids.map(function (id) {
       return { url: FLOWII_BASE + '/cashflow/' + id + '?companyId=' + cid, method: 'get', muteHttpExceptions: true,
         headers: { 'Api-Key': c.flowiiApiKey, Authorization: 'Bearer ' + token(false), Accept: JSONAPI } };
     });
     var seen = {}, list = [];
-    if (reqs.length) UrlFetchApp.fetchAll(reqs).forEach(function (res) {
+    var responses = [];
+    for (var b = 0; b < reqs.length; b += 50) responses = responses.concat(UrlFetchApp.fetchAll(reqs.slice(b, b + 50)));
+    responses.forEach(function (res) {
       if (res.getResponseCode() >= 300) return;
       var j = JSON.parse(res.getContentText() || '{}');
       var catId = (((j.data || {}).relationships || {}).category || {}).data;
@@ -392,7 +394,7 @@ function geminiModels_(c) {
   if (c.geminiModel) return [c.geminiModel.replace(/^models\//, '')];
   var props = PropertiesService.getScriptProperties();
   var saved = props.getProperty('geminiAutoModel');
-  if (saved && saved.charAt(0) === '[') { try { return JSON.parse(saved); } catch (e) {} }
+  if (saved && saved.charAt(0) === '[' && saved.indexOf('lite') > 0) { try { return JSON.parse(saved); } catch (e) {} }
   var res = UrlFetchApp.fetch(GEMINI_BASE + '/models?pageSize=200', { headers: { 'x-goog-api-key': c.geminiApiKey }, muteHttpExceptions: true });
   if (res.getResponseCode() >= 300) throw new Error('Gemini kľúč nefunguje (' + res.getResponseCode() + '). Skontrolujte ho v Nastaveniach.');
   var all = (JSON.parse(res.getContentText()).models || []).filter(function (m) {
@@ -401,9 +403,10 @@ function geminiModels_(c) {
     var n = m.name.replace(/^models\//, '');
     var v = (n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, '0'])[1];
     return { name: n, v: Number(v), preview: /preview/.test(n) ? 1 : 0, lite: /lite/.test(n) ? 1 : 0, len: n.length };
-  }).filter(function (m) { return /flash/.test(m.name) && !/tts|live|image|audio|transcribe|embed|thinking|exp/.test(m.name); });
+  }).filter(function (m) { return m.v > 0 && /flash/.test(m.name) && !/tts|live|image|audio|transcribe|embed|thinking|exp|omni|robotics|computer/.test(m.name); });
   if (!all.length) throw new Error('Gemini nenašiel vhodný model. Zadajte názov modelu v Nastaveniach.');
-  all.sort(function (a, b) { return a.lite - b.lite || b.v - a.v || a.preview - b.preview || a.len - b.len; });
+  // Bezplatný limit: „lite“ modely odpovedajú spoľahlivo, plné flash modely bývajú preťažené (503) alebo dlho visia.
+  all.sort(function (a, b) { return b.lite - a.lite || a.preview - b.preview || b.v - a.v || a.len - b.len; });
   var list = all.slice(0, 4).map(function (m) { return m.name; });
   props.setProperty('geminiAutoModel', JSON.stringify(list));
   return list;
@@ -413,8 +416,8 @@ function geminiModel_(c) { return geminiModels_(c)[0]; }
 var GEMINI_USED = null;
 function gemini_(req, c) {
   var models = geminiModels_(c);
-  var lastErr;
-  for (var m = 0; m < models.length; m++) {
+  var lastErr, start = Date.now();
+  for (var m = 0; m < models.length && Date.now() - start < 60000; m++) {
     for (var attempt = 0; attempt < 2; attempt++) {
       try { var out = geminiCall_(req, c, models[m]); GEMINI_USED = models[m]; return out; } catch (e) {
         lastErr = e;
