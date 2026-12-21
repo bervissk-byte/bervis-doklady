@@ -36,6 +36,11 @@
     <div id="setupHint" class="card warn" hidden>
       Aplikácia ešte nemá zadané kľúče k FLOWii alebo k rozpoznávaniu dokladov. <button class="link" data-go="settings">Otvoriť nastavenia</button>
     </div>
+    <div id="whoAsk" class="card" hidden>
+      <b>Kto nahráva doklady?</b> Meno sa uloží v tomto zariadení a zobrazí sa pri každom doklade.
+      <div class="whoform"><input id="whoInput" type="text" autocomplete="name" placeholder="Meno a priezvisko"><button id="whoOk" class="btn primary">Uložiť</button></div>
+    </div>
+    <p id="whoRow" class="muted" hidden>Nahráva: <b id="whoName"></b> <button id="whoEdit" class="link">zmeniť</button></p>
     <label class="btn primary mega" for="cameraInput">
       <span class="emoji">📷</span>
       <span>ODFOŤ DOKLAD</span>

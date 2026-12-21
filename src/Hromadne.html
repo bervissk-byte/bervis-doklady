@@ -109,6 +109,11 @@ select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
 .carb.on small { color: #e6f4f9; }
 .paidbox.need { animation: pulse 1s 2; }
 
+.list li .who { font-size: 13px; color: #4a6670; }
+.whoform { display: flex; gap: 8px; margin-top: 10px; align-items: stretch; }
+.whoform input { flex: 1; min-width: 0; }
+.whoform .btn { width: auto; margin: 0; padding: 0 18px; }
+
 </style>
 </head>
 <body class="desk" data-app-url="<?= appUrl ?>">
@@ -125,6 +130,7 @@ select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
   <section id="main" class="screen" hidden>
     <h1>Hromadné nahratie dokladov</h1>
     <p class="muted">Pretiahnite sem fotky alebo PDF dokladov (aj desiatky naraz). Aplikácia každý prečíta, navrhne kategóriu a zákazku. Skontrolujte tabuľku a odošlite do FLOWii jedným tlačidlom.</p>
+    <div class="whoform" style="max-width:520px"><label for="whoInput" style="align-self:center"><b>Nahráva:</b></label><input id="whoInput" type="text" autocomplete="name" placeholder="Meno a priezvisko"></div>
     <label id="drop" class="drop" for="files">📂 Pretiahnite súbory sem alebo kliknite a vyberte</label>
     <input id="files" type="file" accept="image/*,application/pdf" multiple hidden>
     <div class="toolbar">
@@ -170,7 +176,11 @@ window.Doklady = (() => {
     if (!res.ok) throw new Error(`Server neodpovedá (${res.status})`);
     return res.json();
   }
+  // Kto nahráva – meno sa uloží v tomto zariadení a posiela sa s dokladom
+  const getWho = () => localStorage.getItem('who') || '';
+  const setWho = (w) => localStorage.setItem('who', String(w || '').trim().slice(0, 60));
   async function api(action, payload) {
+    if (action === 'analyze' || action === 'submit') payload = { ...(payload || {}), who: getWho() };
     let r;
     try {
       r = IN_GAS ? await callGas(action, payload) : await callFetch(action, payload);
@@ -221,6 +231,7 @@ window.Doklady = (() => {
   }
   const money = (n) => (n == null || n === '' || isNaN(n) ? '—' : `${Number(n).toLocaleString('sk-SK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`);
   const date = (d) => (d ? new Date(d).toLocaleDateString('sk-SK') : '');
+  const dateTime = (d) => (d ? new Date(d).toLocaleString('sk-SK', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // Bezplatný Gemini býva chvíľami preťažený – rozpoznanie skúsime znova automaticky.
@@ -234,12 +245,12 @@ window.Doklady = (() => {
       }
     }
   }
-  return { $, api, analyzeRetry, setPin, setApiUrl, getApiUrl: () => apiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl };
+  return { $, api, analyzeRetry, setPin, setApiUrl, getApiUrl: () => apiUrl, prepareFile, money, date, dateTime, esc, CAT, IN_GAS, pageUrl, getWho, setWho };
 })();
 
 </script>
   <script>
-const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, esc, CAT, IN_GAS, pageUrl } = window.Doklady;
+const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, esc, CAT, IN_GAS, pageUrl, getWho, setWho } = window.Doklady;
 const rows = []; // { key, file, preview, id, draft, status, msg, checked, duplicate }
 let orders = [];
 let cars = [];
@@ -249,6 +260,8 @@ const queue = [];
 
 async function init() {
   $('#homeLink').href = pageUrl('');
+  $('#whoInput').value = getWho();
+  $('#whoInput').addEventListener('change', () => setWho($('#whoInput').value));
   $('#apiUrlRow').hidden = IN_GAS;
   $('#apiUrlInput').value = getApiUrl();
   $('#pinOk').addEventListener('click', async () => { if (!IN_GAS) setApiUrl($('#apiUrlInput').value); setPin($('#pinInput').value.trim()); boot(); });

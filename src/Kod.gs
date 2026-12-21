@@ -111,7 +111,7 @@ var ACTIONS = {
   submit: function (p) { return submit_(p); },
   history: function () {
     return history_().slice(0, 100).map(function (h) {
-      return { id: h.id, createdAt: h.createdAt, status: h.status, supplier: h.supplier, category: h.category, orderName: h.orderName, total: h.total, driveUrl: h.driveUrl || null };
+      return { id: h.id, createdAt: h.createdAt, sentAt: h.sentAt || null, uploadedBy: h.uploadedBy || '', sentBy: h.sentBy || '', status: h.status, kind: h.kind || null, supplier: h.supplier, category: h.category, orderName: h.orderName, total: h.total, driveUrl: h.driveUrl || null };
     });
   },
 };
@@ -898,7 +898,7 @@ function analyze_(p) {
       if (h.status === 'odoslane' && Number(h.total) === Number(extraction.total_with_vat) && (h.issueDate || null) === (extraction.issue_date || null) && n(h.supplier) === n(extraction.supplier_name)) { dup = h; break; }
     }
   }
-  addHistory_({ id: id, createdAt: new Date().toISOString(), status: 'rozpracovane', fileId: file.getId(), mediaType: mediaType, ext: ext, extraction: extraction, supplier: extraction.supplier_name, category: extraction.category, description: extraction.description, total: extraction.total_with_vat, issueDate: extraction.issue_date || null });
+  addHistory_({ id: id, createdAt: new Date().toISOString(), uploadedBy: who_(p), status: 'rozpracovane', fileId: file.getId(), mediaType: mediaType, ext: ext, extraction: extraction, supplier: extraction.supplier_name, category: extraction.category, description: extraction.description, total: extraction.total_with_vat, issueDate: extraction.issue_date || null });
   return { id: id, extraction: extraction, duplicate: dup ? { id: dup.id, sentAt: dup.sentAt, orderName: dup.orderName } : null };
 }
 
@@ -1079,7 +1079,7 @@ function submit_(p) {
   } catch (e) { fileError = String(e.message || e); }
 
   updateHistory_(p.id, {
-    status: 'odoslane', sentAt: new Date().toISOString(), flowiiId: flowiiId, driveUrl: driveUrl, drivePath: drivePath, fileError: fileError,
+    status: 'odoslane', sentAt: new Date().toISOString(), sentBy: who_(p), flowiiId: flowiiId, driveUrl: driveUrl, drivePath: drivePath, fileError: fileError,
     final: d, kind: target, supplier: d.supplier_name, category: d.category, orderId: orderId, orderName: order ? order.name : null, description: d.description, total: total, issueDate: d.issue_date || null, categoryMissing: !catId,
   });
   return { ok: true, kind: invoiceAsDoc ? 'faktura' : 'vydavok', invoiceAsExpense: !!extra.invoiceAsExpense, serial: extra.serial || null, partnerCreated: !!extra.partnerCreated, duplicateWarning: [extra.amountWarning, extra.paymentError].filter(Boolean).join(' ') || null, paymentId: extra.paymentId || null, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: !invoiceAsDoc && !catId, orderName: order ? order.name : null };
@@ -1119,7 +1119,18 @@ function archive_(entry, d, order, purpose) {
 
 // ---------------------------------------------------------------- história (Google tabuľka)
 
-var HISTORY_HEADERS = ['id', 'vytvorené', 'stav', 'dodávateľ', 'dátum dokladu', 'suma s DPH', 'kategória', 'zákazka', 'FLOWii ID', 'fotka', 'údaje (JSON)'];
+var HISTORY_HEADERS = ['id', 'vytvorené', 'stav', 'dodávateľ', 'dátum dokladu', 'suma s DPH', 'kategória', 'zákazka', 'FLOWii ID', 'fotka', 'údaje (JSON)', 'nahral', 'odoslané', 'odoslal'];
+
+/** Meno toho, kto doklad nahral (zadané v telefóne / počítači; aplikácia beží pod účtom majiteľa). */
+function who_(p) {
+  var w = p && p.who ? String(p.who).replace(/[\u0000-\u001f<>]/g, ' ').trim().slice(0, 60) : '';
+  return w || 'neuvedené';
+}
+
+/** Dátum a čas v slovenskom čase pre tabuľku. */
+function skTime_(iso) {
+  return iso ? Utilities.formatDate(new Date(iso), 'Europe/Bratislava', 'd.M.yyyy HH:mm:ss') : '';
+}
 
 function sheet_() {
   var props = PropertiesService.getScriptProperties();
@@ -1136,7 +1147,7 @@ function sheet_() {
 }
 
 function rowOf_(h) {
-  return [h.id, h.createdAt, h.status, h.supplier || '', h.issueDate || '', h.total != null ? h.total : '', CATEGORIES[h.category] || h.category || '', h.orderName || '', h.flowiiId || '', h.driveUrl || '', JSON.stringify(h)];
+  return [h.id, skTime_(h.createdAt), h.status, h.supplier || '', h.issueDate || '', h.total != null ? h.total : '', CATEGORIES[h.category] || h.category || '', h.orderName || '', h.flowiiId || '', h.driveUrl || '', JSON.stringify(h), h.uploadedBy || '', skTime_(h.sentAt), h.sentBy || ''];
 }
 
 /** Všetky záznamy, najnovšie prvé (najviac posledných 2000). */
@@ -1161,7 +1172,11 @@ function findHistory_(id) {
 function addHistory_(h) {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
-  try { sheet_().appendRow(rowOf_(h)); } finally { lock.releaseLock(); }
+  try {
+    var sh = sheet_();
+    if (sh.getLastColumn() < HISTORY_HEADERS.length) sh.getRange(1, 1, 1, HISTORY_HEADERS.length).setValues([HISTORY_HEADERS]).setFontWeight('bold');
+    sh.appendRow(rowOf_(h));
+  } finally { lock.releaseLock(); }
 }
 
 function updateHistory_(id, patch) {

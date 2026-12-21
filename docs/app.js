@@ -1,4 +1,4 @@
-const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl } = window.Doklady;
+const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, date, dateTime, esc, CAT, IN_GAS, pageUrl, getWho, setWho } = window.Doklady;
 
 const state = { orders: [], cars: [], current: null, lastFile: null, status: null };
 const screens = ['pinScreen', 'home', 'busy', 'assign', 'done', 'error', 'settings'];
@@ -30,6 +30,10 @@ function say(text) {
 async function init() {
   document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => show(b.dataset.go)));
   $('#homeBtn').addEventListener('click', () => show('home'));
+  $('#whoOk').addEventListener('click', saveWho);
+  $('#whoInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveWho(); });
+  $('#whoEdit').addEventListener('click', () => { $('#whoInput').value = getWho(); renderWho(true); });
+  renderWho();
   $('#settingsBtn').addEventListener('click', () => show('settings'));
   $('#bulkLink').href = pageUrl('hromadne');
   $('#pinOk').addEventListener('click', pinOk);
@@ -80,11 +84,24 @@ async function start() {
   } catch (e) { fail(e, start); }
 }
 
+function renderWho(edit) {
+  const w = getWho();
+  $('#whoAsk').hidden = !!w && !edit;
+  $('#whoRow').hidden = !w || !!edit;
+  $('#whoName').textContent = w;
+}
+function saveWho() {
+  const w = $('#whoInput').value.trim();
+  if (!w) { $('#whoInput').focus(); return; }
+  setWho(w); renderWho();
+}
+
 async function loadRecent() {
   try {
     const h = await api('history');
     $('#recent').innerHTML = h.slice(0, 8).map((e) => `
-      <li><div><b>${esc(e.supplier || 'Doklad')}</b><br><span class="muted">${esc(e.orderName || (e.status === 'odoslane' ? CAT[e.category] || '' : ''))} · ${date(e.createdAt)}</span></div>
+      <li><div><b>${esc(e.supplier || 'Doklad')}</b><br><span class="muted">${esc(e.orderName || (e.status === 'odoslane' ? CAT[e.category] || '' : ''))}</span>
+      <br><span class="who">Nahral: <b>${esc(e.uploadedBy || 'neuvedené')}</b> · ${esc(dateTime(e.createdAt))}</span>${e.sentAt && e.sentBy && e.sentBy !== e.uploadedBy ? `<br><span class="who">Odoslal: ${esc(e.sentBy)} · ${esc(dateTime(e.sentAt))}</span>` : ''}</div>
       <div style="text-align:right"><b>${money(e.total)}</b><br><span class="st ${e.status === 'odoslane' ? 'ok' : 'wip'}">${e.status === 'odoslane' ? 'vo FLOWii' : 'neodoslané'}</span></div></li>`).join('') || '<li class="muted">Zatiaľ žiadne doklady.</li>';
   } catch {}
 }

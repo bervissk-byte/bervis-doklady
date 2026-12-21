@@ -27,7 +27,11 @@ window.Doklady = (() => {
     if (!res.ok) throw new Error(`Server neodpovedá (${res.status})`);
     return res.json();
   }
+  // Kto nahráva – meno sa uloží v tomto zariadení a posiela sa s dokladom
+  const getWho = () => localStorage.getItem('who') || '';
+  const setWho = (w) => localStorage.setItem('who', String(w || '').trim().slice(0, 60));
   async function api(action, payload) {
+    if (action === 'analyze' || action === 'submit') payload = { ...(payload || {}), who: getWho() };
     let r;
     try {
       r = IN_GAS ? await callGas(action, payload) : await callFetch(action, payload);
@@ -78,6 +82,7 @@ window.Doklady = (() => {
   }
   const money = (n) => (n == null || n === '' || isNaN(n) ? '—' : `${Number(n).toLocaleString('sk-SK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`);
   const date = (d) => (d ? new Date(d).toLocaleDateString('sk-SK') : '');
+  const dateTime = (d) => (d ? new Date(d).toLocaleString('sk-SK', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // Bezplatný Gemini býva chvíľami preťažený – rozpoznanie skúsime znova automaticky.
@@ -91,5 +96,5 @@ window.Doklady = (() => {
       }
     }
   }
-  return { $, api, analyzeRetry, setPin, setApiUrl, getApiUrl: () => apiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl };
+  return { $, api, analyzeRetry, setPin, setApiUrl, getApiUrl: () => apiUrl, prepareFile, money, date, dateTime, esc, CAT, IN_GAS, pageUrl, getWho, setWho };
 })();

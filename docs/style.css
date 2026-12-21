@@ -98,3 +98,8 @@ select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
 .carb.on { border-color: #0078A0; background: #0078A0; color: #fff; }
 .carb.on small { color: #e6f4f9; }
 .paidbox.need { animation: pulse 1s 2; }
+
+.list li .who { font-size: 13px; color: #4a6670; }
+.whoform { display: flex; gap: 8px; margin-top: 10px; align-items: stretch; }
+.whoform input { flex: 1; min-width: 0; }
+.whoform .btn { width: auto; margin: 0; padding: 0 18px; }

@@ -1,4 +1,4 @@
-const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, esc, CAT, IN_GAS, pageUrl } = window.Doklady;
+const { $, api, setPin, setApiUrl, getApiUrl, prepareFile, money, esc, CAT, IN_GAS, pageUrl, getWho, setWho } = window.Doklady;
 const rows = []; // { key, file, preview, id, draft, status, msg, checked, duplicate }
 let orders = [];
 let cars = [];
@@ -8,6 +8,8 @@ const queue = [];
 
 async function init() {
   $('#homeLink').href = pageUrl('');
+  $('#whoInput').value = getWho();
+  $('#whoInput').addEventListener('change', () => setWho($('#whoInput').value));
   $('#apiUrlRow').hidden = IN_GAS;
   $('#apiUrlInput').value = getApiUrl();
   $('#pinOk').addEventListener('click', async () => { if (!IN_GAS) setApiUrl($('#apiUrlInput').value); setPin($('#pinInput').value.trim()); boot(); });
