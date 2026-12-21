@@ -361,6 +361,9 @@ function flowii_() {
     if (x.currencyId) relationships.currency = { data: { type: 'currency', id: String(x.currencyId) } };
     if (x.categoryId) relationships.category = { data: { type: 'cash-flow-category', id: String(x.categoryId) } };
     if (x.partnerId) relationships.partner = { data: { type: 'partner', id: String(x.partnerId) } };
+    // bez firmy (company-data) sa výdavok vo FLOWii pri filtri na BERVIS s.r.o. nezobrazí
+    var cdE = x.companyDataId || (function () { try { return companyDataId(); } catch (e) { return null; } })();
+    if (cdE) relationships['company-data'] = { data: { type: 'company-data', id: String(cdE) } };
     if (x.orderId) relationships['order-allocations'] = { data: [{ type: 'order-allocation', attributes: { proportion: 100 }, relationships: { order: { data: { type: 'order', id: String(x.orderId) } } } }] };
     if (x.invoiceId) relationships.invoice = { data: { type: 'invoice', id: Number(x.invoiceId) } };
     // FLOWii odmietne sumy, ak bez DPH × sadzba nesedí na cent s DPH → skúsime ďalšie kombinácie
