@@ -83,6 +83,7 @@ var ACTIONS = {
     CacheService.getScriptCache().removeAll(['flowii_token', 'flowii_lookups', 'flowii_company']);
     props.deleteProperty('geminiAutoModel');
     props.deleteProperty('expenseCatsCache');
+    props.deleteProperty('flowiiUserId');
     return publicCfg_(cfg_());
   },
   test: function () {
@@ -362,6 +363,16 @@ function flowii_() {
     return String(pick.id);
   }
 
+  function selfUserId() {
+    var props = PropertiesService.getScriptProperties();
+    var u = props.getProperty('flowiiUserId');
+    if (u) return u;
+    var r = request('GET', '/users/self');
+    u = r && r.data && r.data.id ? String(r.data.id) : null;
+    if (u) props.setProperty('flowiiUserId', u);
+    return u;
+  }
+
   function documentCategories() {
     var r = request('GET', '/documentcategories', { query: { documentType: 7 } });
     return ((r && r.data) || []).filter(function (x) { return !(x.relationships && x.relationships.parent && x.relationships.parent.data); })
@@ -414,6 +425,7 @@ function flowii_() {
     Object.keys(attributes).forEach(function (k) { if (attributes[k] === undefined) delete attributes[k]; });
     var rel = {};
     if (x.currencyId) rel.currency = { data: { type: 'currency', id: String(x.currencyId) } };
+    if (x.userId) rel.user = { data: { type: 'user', id: String(x.userId) } };
     if (x.companyDataId) rel['company-data'] = { data: { type: 'company-data', id: String(x.companyDataId) } };
     if (x.numberingId) rel['numbering-sequence'] = { data: { type: 'numbering-sequence', id: String(x.numberingId) } };
     if (x.partnerId) rel.partner = { data: { type: 'partner', id: String(x.partnerId) } };
@@ -425,7 +437,7 @@ function flowii_() {
   }
 
   return { request: request, companies: companies, companyId: companyId, orders: orders, expenseCategories: expenseCategories, currencyId: currencyId, createExpense: createExpense,
-    companyDataId: companyDataId, documentCategories: documentCategories, numberingSequence: numberingSequence, findPartner: findPartner, createPartner: createPartner, partnerInvoices: partnerInvoices, createInvoice: createInvoice };
+    companyDataId: companyDataId, selfUserId: selfUserId, documentCategories: documentCategories, numberingSequence: numberingSequence, findPartner: findPartner, createPartner: createPartner, partnerInvoices: partnerInvoices, createInvoice: createInvoice };
 }
 
 function lookups_(force) {
@@ -819,7 +831,7 @@ function submit_(p) {
       var inv = f.createInvoice({
         issueDate: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'), dueDate: d.due_date,
         variableSymbol: d.variable_symbol || d.document_number || null,
-        currencyId: l.currencyId, companyDataId: cdId, numberingId: cdId ? f.numberingSequence(cdId) : null, partnerId: partnerId,
+        currencyId: l.currencyId, companyDataId: cdId, userId: f.selfUserId(), numberingId: cdId ? f.numberingSequence(cdId) : null, partnerId: partnerId,
         categoryId: docCategoryId_(d.category, f), orderId: orderId,
         itemName: ([d.description, d.document_number ? 'faktúra č. ' + d.document_number : null].filter(Boolean).join(', ') || 'Prijatá faktúra').slice(0, 200),
         amount: total != null ? total : base, priceWithVat: total != null, vatRate: rate,
