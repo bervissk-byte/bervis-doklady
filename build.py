@@ -1,7 +1,7 @@
 """Zostaví súbory pre Google Apps Script (src/Index.html, src/Hromadne.html) a statickú verziu (docs/ pre GitHub Pages) z priečinka web/."""
 import pathlib, re, shutil, sys
 root = pathlib.Path(__file__).resolve().parent
-web, src, site = root / 'web', root / 'src', root / 'site'
+web, src, site = root / 'web', root / 'src', root / 'docs'
 LOGO_URL = 'https://www.bervis.sk/wp-content/themes/bervis-astra-child/assets/img/logo-full.png'
 
 def gas(html):
