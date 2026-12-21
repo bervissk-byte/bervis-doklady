@@ -244,28 +244,40 @@ function fillCatSelects(categories) {
   }
 }
 function setupSettings() {
-  $('#saveSettings').addEventListener('click', async () => {
+  async function saveAll() {
     const body = {};
     for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'geminiApiKey', 'geminiModel', 'anthropicApiKey', 'appPin', 'rules']) body[k] = $('#' + k).value;
     if (!IN_GAS && $('#apiUrlSetting').value.trim()) setApiUrl($('#apiUrlSetting').value);
     body.categoryMap = { material: $('#catMaterial').value, rezia: $('#catRezia').value, mzdy: $('#catMzdy').value };
-    try {
-      await api('saveSettings', body);
-      if (body.appPin) setPin(body.appPin);
-      $('#testOut').textContent = 'Uložené ✓';
-      state.status = await api('status');
-      $('#setupHint').hidden = state.status.flowiiReady && state.status.aiReady;
-    } catch (e) { $('#testOut').textContent = e.message; }
+    await api('saveSettings', body);
+    if (body.appPin) setPin(body.appPin);
+    for (const k of ['flowiiApiKey', 'flowiiPassword', 'geminiApiKey', 'anthropicApiKey', 'appPin']) { if ($('#' + k).value) { $('#' + k).value = ''; $('#' + k).placeholder = 'nastavené ••••'; } }
+    state.status = await api('status');
+    $('#setupHint').hidden = state.status.flowiiReady && state.status.aiReady;
+  }
+  const dirty = () => ['flowiiApiKey', 'flowiiPassword', 'geminiApiKey', 'anthropicApiKey', 'appPin'].some((k) => $('#' + k).value);
+  const saveFail = (e) => {
+    $('#testOut').textContent = '✗ Neuložené: ' + e.message + (e.needPin ? ' – zadajte PIN znova.' : '');
+    if (e.needPin || e.needSetup) setTimeout(() => showPin(e), 1500);
+  };
+  $('#saveSettings').addEventListener('click', async () => {
+    $('#testOut').textContent = 'Ukladám…';
+    try { await saveAll(); $('#testOut').textContent = 'Uložené ✓'; } catch (e) { saveFail(e); }
   });
+  // Testy najprv uložia rozpísané kľúče, aby sa netestovali staré hodnoty.
+  const saveFirst = async () => { if (!dirty()) return true; try { await saveAll(); return true; } catch (e) { saveFail(e); return false; } };
   $('#testAi').addEventListener('click', async () => {
-    $('#testOut').textContent = 'Overujem rozpoznávanie… (najprv uložte kľúč)';
+    if (!(await saveFirst())) return;
+    $('#testOut').textContent = 'Overujem rozpoznávanie…';
     try { const r = await api('testAi'); $('#testOut').textContent = r.ok ? `✓ Rozpoznávanie funguje (${r.provider}, ${r.model}).` : '✗ Odpoveď nesedí.'; } catch (e) { $('#testOut').textContent = '✗ ' + e.message; }
   });
   $('#testDrive').addEventListener('click', async () => {
+    if (!(await saveFirst())) return;
     $('#testOut').textContent = 'Overujem Google Drive…';
     try { const r = await api('testDrive'); $('#testOut').innerHTML = `✓ Google Drive funguje. <a href="${esc(r.url)}" target="_blank" rel="noopener">Otvoriť priečinok Doklady</a>`; } catch (e) { $('#testOut').textContent = '✗ ' + e.message; }
   });
   $('#testFlowii').addEventListener('click', async () => {
+    if (!(await saveFirst())) return;
     $('#testOut').textContent = 'Overujem…';
     try {
       const r = await api('test');
