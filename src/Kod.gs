@@ -82,6 +82,7 @@ var ACTIONS = {
     });
     CacheService.getScriptCache().removeAll(['flowii_token', 'flowii_lookups', 'flowii_company']);
     props.deleteProperty('geminiAutoModel');
+    props.deleteProperty('expenseCatsCache');
     return publicCfg_(cfg_());
   },
   test: function () {
@@ -94,7 +95,7 @@ var ACTIONS = {
   },
   testAi: function () {
     var r = ai_({ text: 'Odpovedz JSON-om: {"ok": true}.', schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } }, required: ['ok'] }, maxTokens: 200 });
-    return { ok: r.ok === true, provider: cfg_().geminiApiKey ? 'Gemini' : 'Claude', model: cfg_().geminiApiKey ? geminiModel_(cfg_()) : MODEL };
+    return { ok: r.ok === true, provider: cfg_().geminiApiKey ? 'Gemini' : 'Claude', model: cfg_().geminiApiKey ? (GEMINI_USED || geminiModel_(cfg_())) : MODEL };
   },
   testDrive: function () {
     var f = rootFolder_();
@@ -262,15 +263,55 @@ function flowii_() {
     }).filter(function (o) { return o.stateType !== 4; }); // 4 = zrušená
   }
 
-  // /cashflowcategories nie je v zozname dokumentácie, FLOWii ho však používa v odkazoch.
+  // FLOWii nemá zdokumentovaný zoznam kategórií výdavkov. Skúsime /cashflowcategories,
+  // inak kategórie vyčítame z existujúcich výdavkov (detail výdavku obsahuje názov kategórie).
   function expenseCategories() {
-    try {
-      var r = request('GET', '/cashflowcategories', { query: { type: 2 } });
-      return ((r && r.data) || []).map(function (x) {
-        var a = x.attributes || {};
-        return { id: String(x.id), name: a.name || ('Kategória ' + x.id), type: a.type != null ? a.type : null };
-      }).filter(function (x) { return x.type === null || x.type === 2; });
-    } catch (e) { return null; }
+    var tries = [{ type: 2 }, {}];
+    for (var i = 0; i < tries.length; i++) {
+      try {
+        var r = request('GET', '/cashflowcategories', { query: tries[i] });
+        var list = ((r && r.data) || []).map(function (x) {
+          var a = x.attributes || {};
+          return { id: String(x.id), name: a.name || ('Kategória ' + x.id), type: a.type != null ? a.type : null };
+        }).filter(function (x) { return x.type === null || x.type === 2; });
+        if (list.length) return list;
+      } catch (e) {}
+    }
+    try { return categoriesFromExpenses(); } catch (e) { console.error('categoriesFromExpenses', e && e.stack || e); return null; }
+  }
+
+  function categoriesFromExpenses() {
+    var props = PropertiesService.getScriptProperties();
+    var cached = props.getProperty('expenseCatsCache');
+    if (cached) { try { var cc = JSON.parse(cached); if (cc.t > Date.now() - 6 * 3600 * 1000 && cc.list.length) return cc.list; } catch (e) {} }
+    var ids = [];
+    for (var page = 0; page < 3 && ids.length < 60; page++) {
+      var r = request('GET', '/cashflow', { query: { 'filter[type]': 2, 'page[number]': page } });
+      var data = (r && r.data) || [];
+      data.forEach(function (x) { if (String((x.attributes || {}).type) === '2') ids.push(String(x.id)); });
+      if (!data.length) break;
+    }
+    ids = ids.slice(0, 60);
+    var cid = companyId();
+    var reqs = ids.map(function (id) {
+      return { url: FLOWII_BASE + '/cashflow/' + id + '?companyId=' + cid, method: 'get', muteHttpExceptions: true,
+        headers: { 'Api-Key': c.flowiiApiKey, Authorization: 'Bearer ' + token(false), Accept: JSONAPI } };
+    });
+    var seen = {}, list = [];
+    if (reqs.length) UrlFetchApp.fetchAll(reqs).forEach(function (res) {
+      if (res.getResponseCode() >= 300) return;
+      var j = JSON.parse(res.getContentText() || '{}');
+      var catId = (((j.data || {}).relationships || {}).category || {}).data;
+      (j.included || []).forEach(function (inc) {
+        if (inc.type !== 'cash-flow-category' || seen[inc.id]) return;
+        if (catId && String(catId.id) !== String(inc.id)) return;
+        seen[inc.id] = true;
+        list.push({ id: String(inc.id), name: (inc.attributes || {}).name || ('Kategória ' + inc.id), type: 2 });
+      });
+    });
+    list.sort(function (a, b) { return a.name.localeCompare(b.name, 'sk'); });
+    if (list.length) props.setProperty('expenseCatsCache', JSON.stringify({ t: Date.now(), list: list }));
+    return list.length ? list : null;
   }
 
   function currencyId(code) {
@@ -346,30 +387,46 @@ function ai_(req) {
 
 // ---- Google Gemini (bezplatný limit v Google AI Studio)
 
-/** Vyberie model: z Nastavení, inak najnovší „flash“ model, ktorý kľúč ponúka. */
-function geminiModel_(c) {
-  if (c.geminiModel) return c.geminiModel.replace(/^models\//, '');
+/** Zoznam modelov na skúšanie: z Nastavení, inak „flash“ modely, ktoré kľúč ponúka (najnovší prvý). */
+function geminiModels_(c) {
+  if (c.geminiModel) return [c.geminiModel.replace(/^models\//, '')];
   var props = PropertiesService.getScriptProperties();
   var saved = props.getProperty('geminiAutoModel');
-  if (saved) return saved;
+  if (saved && saved.charAt(0) === '[') { try { return JSON.parse(saved); } catch (e) {} }
   var res = UrlFetchApp.fetch(GEMINI_BASE + '/models?pageSize=200', { headers: { 'x-goog-api-key': c.geminiApiKey }, muteHttpExceptions: true });
   if (res.getResponseCode() >= 300) throw new Error('Gemini kľúč nefunguje (' + res.getResponseCode() + '). Skontrolujte ho v Nastaveniach.');
-  var models = (JSON.parse(res.getContentText()).models || []).filter(function (m) {
-    var n = String(m.name || '');
-    return (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0 && /flash/.test(n) && !/lite|tts|live|image|audio|transcribe|embed|thinking|exp/.test(n);
+  var all = (JSON.parse(res.getContentText()).models || []).filter(function (m) {
+    return (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0;
   }).map(function (m) {
     var n = m.name.replace(/^models\//, '');
     var v = (n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, '0'])[1];
-    return { name: n, v: Number(v), preview: /preview/.test(n) ? 1 : 0, len: n.length };
-  });
-  if (!models.length) throw new Error('Gemini nenašiel vhodný model. Zadajte názov modelu v Nastaveniach.');
-  models.sort(function (a, b) { return b.v - a.v || a.preview - b.preview || a.len - b.len; });
-  props.setProperty('geminiAutoModel', models[0].name);
-  return models[0].name;
+    return { name: n, v: Number(v), preview: /preview/.test(n) ? 1 : 0, lite: /lite/.test(n) ? 1 : 0, len: n.length };
+  }).filter(function (m) { return /flash/.test(m.name) && !/tts|live|image|audio|transcribe|embed|thinking|exp/.test(m.name); });
+  if (!all.length) throw new Error('Gemini nenašiel vhodný model. Zadajte názov modelu v Nastaveniach.');
+  all.sort(function (a, b) { return a.lite - b.lite || b.v - a.v || a.preview - b.preview || a.len - b.len; });
+  var list = all.slice(0, 4).map(function (m) { return m.name; });
+  props.setProperty('geminiAutoModel', JSON.stringify(list));
+  return list;
+}
+function geminiModel_(c) { return geminiModels_(c)[0]; }
+
+var GEMINI_USED = null;
+function gemini_(req, c) {
+  var models = geminiModels_(c);
+  var lastErr;
+  for (var m = 0; m < models.length; m++) {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try { var out = geminiCall_(req, c, models[m]); GEMINI_USED = models[m]; return out; } catch (e) {
+        lastErr = e;
+        if (!e.busy) throw e;
+        if (attempt === 0) Utilities.sleep(1500);
+      }
+    }
+  }
+  throw new Error('Google Gemini je momentálne preťažený. Skúste o chvíľu znova. (' + (lastErr && lastErr.message || '') + ')');
 }
 
-function gemini_(req, c) {
-  var model = geminiModel_(c);
+function geminiCall_(req, c, model) {
   var parts = [];
   if (req.file) parts.push({ inlineData: { mimeType: req.file.mediaType, data: req.file.data } });
   parts.push({ text: req.text });
@@ -394,11 +451,12 @@ function gemini_(req, c) {
     var text = res.getContentText();
     if (code === 400 && i < variants.length - 1 && /generation_?config|response_?json_?schema|response_?format|responseJsonSchema|responseFormat|Unknown name|schema/i.test(text)) { lastErr = text; continue; }
     if (code === 404 && !c.geminiModel) PropertiesService.getScriptProperties().deleteProperty('geminiAutoModel');
-    if (code === 429) throw new Error('Bezplatný limit Gemini je na chvíľu vyčerpaný. Skúste o minútu.');
     if (code >= 300) {
       var msg = text;
       try { msg = JSON.parse(text).error.message; } catch (e) {}
-      throw new Error('Rozpoznávanie (Gemini ' + model + ') zlyhalo: ' + code + ' ' + String(msg).slice(0, 200));
+      var err = new Error(code === 429 ? 'Bezplatný limit Gemini je na chvíľu vyčerpaný (' + model + ').' : 'Rozpoznávanie (Gemini ' + model + ') zlyhalo: ' + code + ' ' + String(msg).slice(0, 200));
+      err.busy = code === 429 || code === 500 || code === 503 || code === 504 || code === 404;
+      throw err;
     }
     var r = JSON.parse(text);
     var cand = (r.candidates || [])[0];
