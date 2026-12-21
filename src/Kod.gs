@@ -348,13 +348,36 @@ function flowii_() {
       note: x.note,
     };
     Object.keys(attributes).forEach(function (k) { if (attributes[k] === undefined) delete attributes[k]; });
+    // zosúladiť sumu bez DPH so sumou s DPH (na cent), ak sa dá
+    if (attributes.amount != null && attributes['taxed-amount'] != null && attributes['vat-rate'] != null) {
+      var k1 = 1 + Number(attributes['vat-rate']) / 100, tx = Math.round(Number(attributes['taxed-amount']) * 100);
+      var b0 = Math.round(Number(attributes['taxed-amount']) / k1 * 100);
+      for (var dlt = 0; dlt <= 3; dlt++) {
+        var hitB = [b0 + dlt, b0 - dlt].filter(function (b) { return Math.round(b * k1) === tx; })[0];
+        if (hitB != null) { attributes.amount = hitB / 100; break; }
+      }
+    }
     var relationships = {};
     if (x.currencyId) relationships.currency = { data: { type: 'currency', id: String(x.currencyId) } };
     if (x.categoryId) relationships.category = { data: { type: 'cash-flow-category', id: String(x.categoryId) } };
     if (x.orderId) relationships['order-allocations'] = { data: [{ type: 'order-allocation', attributes: { proportion: 100 }, relationships: { order: { data: { type: 'order', id: String(x.orderId) } } } }] };
     if (x.invoiceId) relationships.invoice = { data: { type: 'invoice', id: Number(x.invoiceId) } };
-    var r = request('POST', '/cashflow', { body: { data: { type: 'cash-flow', attributes: attributes, relationships: relationships } } });
-    return r && r.data && r.data.id ? String(r.data.id) : null;
+    // FLOWii odmietne sumy, ak bez DPH × sadzba nesedí na cent s DPH → skúsime ďalšie kombinácie
+    var variants = [['amount', 'taxed-amount', 'vat-rate'], ['taxed-amount', 'vat-rate'], ['amount', 'vat-rate'], ['taxed-amount'], ['amount']];
+    var lastErr = null;
+    for (var vi = 0; vi < variants.length; vi++) {
+      var a2 = {};
+      Object.keys(attributes).forEach(function (k) { if (['amount', 'taxed-amount', 'vat-rate'].indexOf(k) < 0 || variants[vi].indexOf(k) >= 0) a2[k] = attributes[k]; });
+      if (vi > 0 && !variants[vi].some(function (k) { return k in attributes; })) continue;
+      try {
+        var r = request('POST', '/cashflow', { body: { data: { type: 'cash-flow', attributes: a2, relationships: relationships } } });
+        return r && r.data && r.data.id ? String(r.data.id) : null;
+      } catch (e) {
+        lastErr = e;
+        if (e.status !== 400 || !/Amount|VatRate/i.test(e.message)) throw e;
+      }
+    }
+    throw lastErr;
   }
 
 
