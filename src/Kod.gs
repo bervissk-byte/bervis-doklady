@@ -360,6 +360,7 @@ function flowii_() {
     var relationships = {};
     if (x.currencyId) relationships.currency = { data: { type: 'currency', id: String(x.currencyId) } };
     if (x.categoryId) relationships.category = { data: { type: 'cash-flow-category', id: String(x.categoryId) } };
+    if (x.partnerId) relationships.partner = { data: { type: 'partner', id: String(x.partnerId) } };
     if (x.orderId) relationships['order-allocations'] = { data: [{ type: 'order-allocation', attributes: { proportion: 100 }, relationships: { order: { data: { type: 'order', id: String(x.orderId) } } } }] };
     if (x.invoiceId) relationships.invoice = { data: { type: 'invoice', id: Number(x.invoiceId) } };
     // FLOWii odmietne sumy, ak bez DPH × sadzba nesedí na cent s DPH → skúsime ďalšie kombinácie
@@ -996,11 +997,19 @@ function submit_(p) {
         d.paid ? 'Zaplatená ' + (d.payment_date || '') : 'Nezaplatená',
         itemsTxt ? 'Položky: ' + itemsTxt : null, d.note || null, 'Zapísané aplikáciou Doklady',
       ].filter(Boolean).join(' | ').slice(0, 2000);
+      // dodávateľ ako partner výdavku: podľa IČO, inak založiť (len keď IČO poznáme)
+      var icoE = d.supplier_ico ? String(d.supplier_ico).replace(/\s+/g, '') : null, partnerE = null;
+      try {
+        if (icoE) {
+          partnerE = f.findPartner(icoE, null);
+          if (!partnerE) { partnerE = f.createPartner({ name: d.supplier_name || ('IČO ' + icoE), ico: icoE, dic: d.supplier_dic, icDph: d.supplier_ic_dph }); extra.partnerCreated = !!partnerE; }
+        }
+      } catch (e) { partnerE = null; }
       flowiiId = f.createExpense({
         date: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'),
         dueDate: d.due_date, paid: d.paid === true, paymentDate: d.payment_date || null,
         amount: base, taxedAmount: total, vatRate: rate, purpose: purpose, note: invNote,
-        categoryId: catId, orderId: orderId, currencyId: l.currencyId,
+        categoryId: catId, orderId: orderId, currencyId: l.currencyId, partnerId: partnerE,
       });
       extra.invoiceAsExpense = true;
     } else if (invoiceAsDoc) {
@@ -1041,11 +1050,13 @@ function submit_(p) {
         if (!check.length) extra.amountWarning = 'Pozor: FLOWii faktúru vytvoril, ale suma sa v nej neukazuje. Skontrolujte ju vo FLOWii (Prijaté faktúry).';
       }
     } else {
+      var icoB = d.supplier_ico ? String(d.supplier_ico).replace(/\s+/g, '') : null, partnerB = null;
+      try { if (icoB) partnerB = f.findPartner(icoB, null); } catch (e) { partnerB = null; }
       flowiiId = f.createExpense({
         date: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'),
         dueDate: d.due_date, paid: d.doc_type === 'blocek' || d.paid !== false, paymentDate: d.payment_date || null,
         amount: base, taxedAmount: total, vatRate: rate, purpose: purpose, note: note,
-        categoryId: catId, orderId: orderId, currencyId: l.currencyId,
+        categoryId: catId, orderId: orderId, currencyId: l.currencyId, partnerId: partnerB,
       });
     }
   } catch (e) {
