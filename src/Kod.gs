@@ -346,7 +346,7 @@ function flowii_() {
     return r && r.data && r.data.id ? String(r.data.id) : null;
   }
 
-  return { companies: companies, companyId: companyId, orders: orders, expenseCategories: expenseCategories, currencyId: currencyId, createExpense: createExpense };
+  return { request: request, companies: companies, companyId: companyId, orders: orders, expenseCategories: expenseCategories, currencyId: currencyId, createExpense: createExpense };
 }
 
 function lookups_(force) {
