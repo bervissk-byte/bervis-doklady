@@ -56,7 +56,7 @@ async function analyze(r) {
     r.status = 'working'; r.msg = 'čítam…'; render();
     const p = await prepareFile(r.file);
     r.preview = p.preview;
-    const res = await api('analyze', { fileBase64: p.fileBase64, mediaType: p.mediaType });
+    const res = await Doklady.analyzeRetry({ fileBase64: p.fileBase64, mediaType: p.mediaType }, (sec) => { r.msg = `Google preťažený, znova o ${sec} s…`; render(); });
     r.id = res.id;
     r.draft = { ...res.extraction };
     r.duplicate = res.duplicate;

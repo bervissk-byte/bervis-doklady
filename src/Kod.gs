@@ -283,15 +283,15 @@ function flowii_() {
   function categoriesFromExpenses() {
     var props = PropertiesService.getScriptProperties();
     var cached = props.getProperty('expenseCatsCache');
-    if (cached) { try { var cc = JSON.parse(cached); if (cc.t > Date.now() - 6 * 3600 * 1000 && cc.list.length) return cc.list; } catch (e) {} }
+    if (cached) { try { var cc = JSON.parse(cached); if (cc.t > Date.now() - 30 * 24 * 3600 * 1000 && cc.list.length) return cc.list; } catch (e) {} }
     var ids = [];
-    for (var page = 0; page < 12 && ids.length < 300; page++) {
+    for (var page = 0; page < 2 && ids.length < 40; page++) {
       var r = request('GET', '/cashflow', { query: { 'filter[type]': 2, 'page[number]': page } });
       var data = (r && r.data) || [];
       data.forEach(function (x) { if (String((x.attributes || {}).type) === '2') ids.push(String(x.id)); });
       if (!data.length) break;
     }
-    ids = ids.slice(0, 300);
+    ids = ids.slice(0, 40);
     var cid = companyId();
     var reqs = ids.map(function (id) {
       return { url: FLOWII_BASE + '/cashflow/' + id + '?companyId=' + cid, method: 'get', muteHttpExceptions: true,
@@ -306,7 +306,8 @@ function flowii_() {
       var catId = (((j.data || {}).relationships || {}).category || {}).data;
       (j.included || []).forEach(function (inc) {
         if (inc.type !== 'cash-flow-category' || seen[inc.id]) return;
-        if (catId && String(catId.id) !== String(inc.id)) return;
+        // podkategórie (napr. EČV auta) preskočíme, nadradenú kategóriu (RÉŽIA) zoberieme
+        if (inc.relationships && inc.relationships.parent && inc.relationships.parent.data) return;
         seen[inc.id] = true;
         list.push({ id: String(inc.id), name: (inc.attributes || {}).name || ('Kategória ' + inc.id), type: 2 });
       });
@@ -606,7 +607,12 @@ function analyze_(p) {
     var text = 'Zákazky vo FLOWii:\n' + ordersText_(l.orders) + '\n\nDoterajšie rozhodnutia používateľa (uč sa z nich):\n' + historyText_(history) + '\n\n' +
       (c.rules ? 'Pravidlá od používateľa:\n' + c.rules + '\n\n' : '') +
       'Dnešný dátum: ' + Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd') + '. Vyčítaj doklad a zatrieď ho.';
-    extraction = ai_({ system: SYSTEM_PROMPT, text: text, file: { mediaType: mediaType, data: p.fileBase64 }, schema: EXTRACTION_SCHEMA, maxTokens: 8000 });
+    try {
+      extraction = ai_({ system: SYSTEM_PROMPT, text: text, file: { mediaType: mediaType, data: p.fileBase64 }, schema: EXTRACTION_SCHEMA, maxTokens: 8000 });
+    } catch (e) {
+      file.setTrashed(true); // pri ďalšom pokuse sa fotka nahrá znova
+      throw e;
+    }
     if (['material', 'rezia', 'mzdy'].indexOf(extraction.category) < 0) extraction.category = 'material';
     if (extraction.order_id != null) extraction.order_id = String(extraction.order_id);
     extraction.order_candidates = (extraction.order_candidates || []).map(String);

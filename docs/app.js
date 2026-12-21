@@ -96,7 +96,7 @@ async function handleFile(file) {
     busy('Pripravujem fotku…');
     const prepared = await prepareFile(file);
     busy('Čítam doklad…');
-    const [r, l] = await Promise.all([api('analyze', { fileBase64: prepared.fileBase64, mediaType: prepared.mediaType }), state.orders.length ? null : api('lookups').catch(() => null)]);
+    const [r, l] = await Promise.all([Doklady.analyzeRetry({ fileBase64: prepared.fileBase64, mediaType: prepared.mediaType }, (sec, n) => busy(`Google je preťažený, skúšam znova o ${sec} s (pokus ${n + 1})…`)), state.orders.length ? null : api('lookups').catch(() => null)]);
     if (l) state.orders = l.orders;
     state.current = { id: r.id, draft: { ...r.extraction } };
     renderAssign();

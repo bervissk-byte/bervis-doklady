@@ -80,5 +80,16 @@ window.Doklady = (() => {
   const date = (d) => (d ? new Date(d).toLocaleDateString('sk-SK') : '');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  return { $, api, setPin, setApiUrl, getApiUrl: () => apiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl };
+  // Bezplatný Gemini býva chvíľami preťažený – rozpoznanie skúsime znova automaticky.
+  async function analyzeRetry(payload, onWait) {
+    for (let i = 0; ; i++) {
+      try { return await api('analyze', payload); } catch (e) {
+        if (i >= 4 || !/preťažen|limit Gemini/i.test(e.message)) throw e;
+        const sec = 15 * (i + 1);
+        if (onWait) onWait(sec, i + 1);
+        await new Promise((r) => setTimeout(r, sec * 1000));
+      }
+    }
+  }
+  return { $, api, analyzeRetry, setPin, setApiUrl, getApiUrl: () => apiUrl, prepareFile, money, date, esc, CAT, IN_GAS, pageUrl };
 })();
