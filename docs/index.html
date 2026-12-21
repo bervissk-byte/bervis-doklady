@@ -120,8 +120,11 @@
       <label>ID firmy <small>(nepovinné, doplní sa samo)</small><input id="flowiiCompanyId" inputmode="numeric"></label>
     </fieldset>
     <fieldset>
-      <legend>Rozpoznávanie dokladov (Claude)</legend>
-      <label>Anthropic API kľúč <small>(console.anthropic.com → API Keys)</small><input id="anthropicApiKey" type="password" autocomplete="off"></label>
+      <legend>Rozpoznávanie dokladov (Google Gemini)</legend>
+      <label>Gemini API kľúč <small>(zadarmo: aistudio.google.com → Get API key)</small><input id="geminiApiKey" type="password" autocomplete="off"></label>
+      <label>Model Gemini <small>(nepovinné, inak sa vyberie sám)</small><input id="geminiModel" autocomplete="off" placeholder="automaticky"></label>
+      <label>Anthropic API kľúč <small>(nepovinné, namiesto Gemini)</small><input id="anthropicApiKey" type="password" autocomplete="off"></label>
+      <button id="testAi" class="btn secondary" type="button">Otestovať rozpoznávanie</button>
       <label>Vlastné pravidlá zatrieďovania <small>(napr. „Tankovanie vždy réžia“, „Hornbach Senec = zákazka Novák“)</small><textarea id="rules" rows="3"></textarea></label>
     </fieldset>
     <fieldset>

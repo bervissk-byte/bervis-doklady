@@ -1,13 +1,13 @@
 # BERVIS Doklady v Google Apps Script – návod na spustenie
 
 Aplikácia beží zadarmo vo vašom Google účte. Funguje všade, kde má telefón internet.
-Make ani platený hosting netreba. Platíte iba rozpoznávanie dokladov cez Anthropic, rádovo centy za doklad.
+Make ani platený hosting netreba. Rozpoznávanie dokladov beží cez Google Gemini v bezplatnom limite (Google môže obsah z bezplatného limitu použiť na zlepšovanie svojich služieb).
 
 ## Čo budete potrebovať
 - Google účet, do ktorého sa majú ukladať fotky dokladov (Google Drive).
 - FLOWii API kľúč: FLOWii → Nastavenia → Rozšírenia → API → Nové FLOWii REST API.
 - E-mail a heslo používateľa FLOWii. Odporúčame samostatného používateľa, napr. „doklady“.
-- Anthropic API kľúč: console.anthropic.com → API Keys.
+- Gemini API kľúč (zadarmo): aistudio.google.com → Get API key → Create API key. Kľúč skopírujte a vložte len do Nastavení aplikácie.
 
 Kľúče a heslá **nezadávate do kódu**. Zadáte ich až v aplikácii v ⚙️ Nastaveniach.
 
@@ -33,7 +33,7 @@ Kľúče a heslá **nezadávate do kódu**. Zadáte ich až v aplikácii v ⚙�
 ## 3. Prvé spustenie v telefóne
 1. Otvorte URL v telefóne (Chrome alebo Safari).
 2. Zvoľte si **PIN** (aspoň 4 číslice).
-3. ⚙️ **Nastavenia**: zadajte FLOWii API kľúč, e-mail, heslo a Anthropic API kľúč → **Uložiť**.
+3. ⚙️ **Nastavenia**: zadajte FLOWii API kľúč, e-mail, heslo a Gemini API kľúč → **Uložiť** → **Otestovať rozpoznávanie**.
 4. **Otestovať spojenie s FLOWii**: má ukázať názov firmy, počet zákaziek a kategórie Materiál, Réžia a Mzdy.
    Ak sa kategória nenájde, vyberte ju v časti „Kategórie výdavkov vo FLOWii“ a uložte.
 5. **Otestovať Google Drive**: ukáže odkaz na priečinok Doklady.

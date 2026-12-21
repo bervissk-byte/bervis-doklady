@@ -1,7 +1,7 @@
 /**
  * BERVIS Doklady → FLOWii  (Google Apps Script)
  *
- * Celý server aplikácie: rozpozná doklad (Claude), zapíše výdavok do FLOWii,
+ * Celý server aplikácie: rozpozná doklad (Google Gemini, voliteľne Claude), zapíše výdavok do FLOWii,
  * fotku uloží do Google Drive (Doklady/rok/mesiac/zákazka) a vedie históriu v tabuľke.
  * Heslá a kľúče sa zadávajú v aplikácii (⚙️ Nastavenia) a ukladajú sa do
  * vlastností skriptu vo vašom Google účte. V tomto kóde nie sú žiadne heslá.
@@ -10,8 +10,9 @@
 var MODEL = 'claude-opus-5-5';
 var ROOT_FOLDER = 'Doklady';
 var CATEGORIES = { material: 'Materiál', rezia: 'Réžia', mzdy: 'Mzdy' };
-var SECRET_FIELDS = ['flowiiApiKey', 'flowiiPassword', 'anthropicApiKey', 'appPin'];
-var PLAIN_FIELDS = ['flowiiUser', 'flowiiCompanyId', 'rules', 'categoryMap'];
+var SECRET_FIELDS = ['flowiiApiKey', 'flowiiPassword', 'geminiApiKey', 'anthropicApiKey', 'appPin'];
+var PLAIN_FIELDS = ['flowiiUser', 'flowiiCompanyId', 'geminiModel', 'rules', 'categoryMap'];
+var GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 var FLOWII_BASE = 'https://api.flowii.com';
 var JSONAPI = 'application/vnd.api+json';
 
@@ -63,7 +64,8 @@ var ACTIONS = {
       pinRequired: true,
       pinSet: !!c.appPin,
       flowiiReady: !!(c.flowiiApiKey && c.flowiiUser && c.flowiiPassword),
-      aiReady: !!c.anthropicApiKey,
+      aiReady: !!(c.geminiApiKey || c.anthropicApiKey),
+      aiProvider: c.geminiApiKey ? 'Gemini' : c.anthropicApiKey ? 'Claude' : null,
     };
   },
   getSettings: function () { return publicCfg_(cfg_()); },
@@ -79,6 +81,7 @@ var ACTIONS = {
       props.setProperty(k, v == null ? '' : String(v));
     });
     CacheService.getScriptCache().removeAll(['flowii_token', 'flowii_lookups', 'flowii_company']);
+    props.deleteProperty('geminiAutoModel');
     return publicCfg_(cfg_());
   },
   test: function () {
@@ -88,6 +91,10 @@ var ACTIONS = {
     var mapped = {};
     Object.keys(CATEGORIES).forEach(function (k) { mapped[k] = categoryId_(k, l.categories); });
     return { companies: companies, companyId: f.companyId(), orders: l.orders.length, categories: l.categories || [], categoriesLoaded: l.categories !== null, mapped: mapped };
+  },
+  testAi: function () {
+    var r = ai_({ text: 'Odpovedz JSON-om: {"ok": true}.', schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } }, required: ['ok'] }, maxTokens: 200 });
+    return { ok: r.ok === true, provider: cfg_().geminiApiKey ? 'Gemini' : 'Claude', model: cfg_().geminiApiKey ? geminiModel_(cfg_()) : MODEL };
   },
   testDrive: function () {
     var f = rootFolder_();
@@ -123,6 +130,7 @@ function publicCfg_(c) {
   SECRET_FIELDS.forEach(function (k) { out[k] = c[k] ? 'nastavené ••••' : ''; });
   out.flowiiUser = c.flowiiUser || '';
   out.flowiiCompanyId = c.flowiiCompanyId || '';
+  out.geminiModel = c.geminiModel || '';
   out.rules = c.rules || '';
   out.categoryMap = c.categoryMap || {};
   return out;
@@ -328,16 +336,107 @@ function categoryId_(key, categories) {
 
 // ---------------------------------------------------------------- Claude
 
-function claude_(content, schema, system, maxTokens) {
+/** Spoločné volanie AI: req = { system, text, file: { mediaType, data } | null, schema, maxTokens }. */
+function ai_(req) {
   var c = cfg_();
+  if (c.geminiApiKey) return gemini_(req, c);
+  if (c.anthropicApiKey) return claude_(req, c);
+  throw new Error('Chýba kľúč k rozpoznávaniu (Gemini) v Nastaveniach.');
+}
+
+// ---- Google Gemini (bezplatný limit v Google AI Studio)
+
+/** Vyberie model: z Nastavení, inak najnovší „flash“ model, ktorý kľúč ponúka. */
+function geminiModel_(c) {
+  if (c.geminiModel) return c.geminiModel.replace(/^models\//, '');
+  var props = PropertiesService.getScriptProperties();
+  var saved = props.getProperty('geminiAutoModel');
+  if (saved) return saved;
+  var res = UrlFetchApp.fetch(GEMINI_BASE + '/models?pageSize=200', { headers: { 'x-goog-api-key': c.geminiApiKey }, muteHttpExceptions: true });
+  if (res.getResponseCode() >= 300) throw new Error('Gemini kľúč nefunguje (' + res.getResponseCode() + '). Skontrolujte ho v Nastaveniach.');
+  var models = (JSON.parse(res.getContentText()).models || []).filter(function (m) {
+    var n = String(m.name || '');
+    return (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0 && /flash/.test(n) && !/lite|tts|live|image|audio|transcribe|embed|thinking|exp/.test(n);
+  }).map(function (m) {
+    var n = m.name.replace(/^models\//, '');
+    var v = (n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, '0'])[1];
+    return { name: n, v: Number(v), preview: /preview/.test(n) ? 1 : 0, len: n.length };
+  });
+  if (!models.length) throw new Error('Gemini nenašiel vhodný model. Zadajte názov modelu v Nastaveniach.');
+  models.sort(function (a, b) { return b.v - a.v || a.preview - b.preview || a.len - b.len; });
+  props.setProperty('geminiAutoModel', models[0].name);
+  return models[0].name;
+}
+
+function gemini_(req, c) {
+  var model = geminiModel_(c);
+  var parts = [];
+  if (req.file) parts.push({ inlineData: { mimeType: req.file.mediaType, data: req.file.data } });
+  parts.push({ text: req.text });
+  var base = { contents: [{ role: 'user', parts: parts }] };
+  if (req.system) base.systemInstruction = { parts: [{ text: req.system }] };
+  // Rôzne verzie API pomenúvajú štruktúrovaný výstup inak; skúsime ich postupne.
+  var variants = [
+    { responseMimeType: 'application/json', responseJsonSchema: req.schema },
+    { responseFormat: { text: { mimeType: 'application/json', schema: req.schema } } },
+    { responseMimeType: 'application/json' },
+  ];
+  var lastErr = '';
+  for (var i = 0; i < variants.length; i++) {
+    var body = JSON.parse(JSON.stringify(base));
+    body.generationConfig = variants[i];
+    if (i === 2) body.contents[0].parts.push({ text: 'Odpovedz iba JSON objektom presne podľa tejto JSON schémy: ' + JSON.stringify(req.schema) });
+    var res = UrlFetchApp.fetch(GEMINI_BASE + '/models/' + encodeURIComponent(model) + ':generateContent', {
+      method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': c.geminiApiKey },
+      payload: JSON.stringify(body), muteHttpExceptions: true,
+    });
+    var code = res.getResponseCode();
+    var text = res.getContentText();
+    if (code === 400 && i < variants.length - 1 && /generation_?config|response_?json_?schema|response_?format|responseJsonSchema|responseFormat|Unknown name|schema/i.test(text)) { lastErr = text; continue; }
+    if (code === 404 && !c.geminiModel) PropertiesService.getScriptProperties().deleteProperty('geminiAutoModel');
+    if (code === 429) throw new Error('Bezplatný limit Gemini je na chvíľu vyčerpaný. Skúste o minútu.');
+    if (code >= 300) {
+      var msg = text;
+      try { msg = JSON.parse(text).error.message; } catch (e) {}
+      throw new Error('Rozpoznávanie (Gemini ' + model + ') zlyhalo: ' + code + ' ' + String(msg).slice(0, 200));
+    }
+    var r = JSON.parse(text);
+    var cand = (r.candidates || [])[0];
+    if (!cand) throw new Error('Rozpoznanie bolo zablokované. Vyplňte údaje ručne.');
+    var out = ((cand.content && cand.content.parts) || []).map(function (p) { return p.text || ''; }).join('');
+    out = out.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '');
+    try { return fillSchema_(JSON.parse(out), req.schema); } catch (e) { throw new Error('Doklad sa nepodarilo prečítať. Skúste lepšiu fotku.'); }
+  }
+  throw new Error('Gemini neprijal požiadavku: ' + String(lastErr).slice(0, 200));
+}
+
+/** Doplní chýbajúce polia (null / prázdne), aby zvyšok aplikácie dostal vždy rovnaký tvar. */
+function fillSchema_(obj, schema) {
+  if (!obj || typeof obj !== 'object') throw new Error('bad');
+  Object.keys(schema.properties || {}).forEach(function (k) {
+    if (obj[k] !== undefined) return;
+    var t = schema.properties[k].type;
+    obj[k] = t === 'array' ? [] : t === 'string' ? '' : t === 'boolean' ? false : null;
+  });
+  return obj;
+}
+
+// ---- Anthropic Claude (nepovinná alternatíva)
+
+function claude_(req, c) {
+  var content = req.file ? [
+    req.file.mediaType === 'application/pdf'
+      ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: req.file.data } }
+      : { type: 'image', source: { type: 'base64', media_type: req.file.mediaType, data: req.file.data } },
+    { type: 'text', text: req.text }] : req.text;
   var body = {
     model: MODEL,
-    max_tokens: maxTokens || 8000,
-    output_config: { effort: 'low', format: { type: 'json_schema', schema: schema } },
+    max_tokens: req.maxTokens || 8000,
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: req.schema } },
     fallbacks: 'default',
     messages: [{ role: 'user', content: content }],
   };
-  if (system) body.system = system;
+  if (req.system) body.system = req.system;
   var res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
     method: 'post',
     contentType: 'application/json',
@@ -442,21 +541,21 @@ function analyze_(p) {
   var l = lookups_(false);
   var history = history_();
   var extraction;
-  if (c.anthropicApiKey) {
-    var block = mediaType === 'application/pdf'
-      ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: p.fileBase64 } }
-      : { type: 'image', source: { type: 'base64', media_type: mediaType, data: p.fileBase64 } };
+  if (c.geminiApiKey || c.anthropicApiKey) {
     var text = 'Zákazky vo FLOWii:\n' + ordersText_(l.orders) + '\n\nDoterajšie rozhodnutia používateľa (uč sa z nich):\n' + historyText_(history) + '\n\n' +
       (c.rules ? 'Pravidlá od používateľa:\n' + c.rules + '\n\n' : '') +
       'Dnešný dátum: ' + Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd') + '. Vyčítaj doklad a zatrieď ho.';
-    extraction = claude_([block, { type: 'text', text: text }], EXTRACTION_SCHEMA, SYSTEM_PROMPT, 8000);
+    extraction = ai_({ system: SYSTEM_PROMPT, text: text, file: { mediaType: mediaType, data: p.fileBase64 }, schema: EXTRACTION_SCHEMA, maxTokens: 8000 });
+    if (['material', 'rezia', 'mzdy'].indexOf(extraction.category) < 0) extraction.category = 'material';
+    if (extraction.order_id != null) extraction.order_id = String(extraction.order_id);
+    extraction.order_candidates = (extraction.order_candidates || []).map(String);
     var ids = {}; l.orders.forEach(function (o) { ids[o.id] = true; });
     if (extraction.order_id && !ids[extraction.order_id]) extraction.order_id = null;
     var seen = {};
     extraction.order_candidates = [extraction.order_id].concat(extraction.order_candidates || [])
       .filter(function (x) { if (!x || !ids[x] || seen[x]) return false; seen[x] = true; return true; }).slice(0, 3);
   } else {
-    extraction = { doc_type: 'ine', supplier_name: null, total_with_vat: null, category: 'material', order_id: null, order_candidates: [], paid: true, currency: 'EUR', description: '', reason: 'Rozpoznávanie nie je zapnuté (chýba kľúč Anthropic v Nastaveniach).', confidence: 'nizka' };
+    extraction = { doc_type: 'ine', supplier_name: null, total_with_vat: null, category: 'material', order_id: null, order_candidates: [], paid: true, currency: 'EUR', description: '', reason: 'Rozpoznávanie nie je zapnuté (chýba kľúč Gemini v Nastaveniach).', confidence: 'nizka' };
   }
 
   var n = function (x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]/g, ''); };
@@ -477,13 +576,14 @@ function voice_(p) {
   var draft = p.draft || {};
   var l = lookups_(false);
   var c = cfg_();
-  if (!c.anthropicApiKey) return voiceLocal_(text, l.orders);
+  if (!c.geminiApiKey && !c.anthropicApiKey) return voiceLocal_(text, l.orders);
   var prompt = 'Používateľ v mobilnej aplikácii na doklady povedal: "' + text.replace(/"/g, "'") + '"\n' +
     'Aktuálny doklad: kategória=' + (draft.category || '-') + ', zákazka id=' + (draft.order_id || '-') + ', suma s DPH=' + (draft.total_with_vat != null ? draft.total_with_vat : '-') + ', dodávateľ=' + (draft.supplier_name || '-') + '.\n' +
     'Zákazky:\n' + ordersText_(l.orders) + '\n' +
     'Kategórie: material (materiál), rezia (réžia), mzdy (mzdy).\n' +
     'Vráť iba to, čo chce zmeniť (ostatné null). "odošli/potvrď/ulož" = action odoslat, "zruš/zahoď" = zrusit, "odfoť/ďalší" = odfotit.';
-  var r = claude_(prompt, VOICE_SCHEMA, null, 2000);
+  var r = ai_({ text: prompt, schema: VOICE_SCHEMA, maxTokens: 2000 });
+  if (r.order_id != null) r.order_id = String(r.order_id);
   if (r.order_id && r.order_id !== 'none' && !l.orders.some(function (o) { return o.id === r.order_id; })) r.order_id = null;
   return r;
 }
@@ -667,7 +767,7 @@ function updateHistory_(id, patch) {
 function nastavenie() {
   var f = rootFolder_();
   sheet_();
-  UrlFetchApp.fetch('https://api.anthropic.com', { muteHttpExceptions: true });
+  UrlFetchApp.fetch(GEMINI_BASE + '/models', { muteHttpExceptions: true });
   console.log('Hotovo. Priečinok: ' + f.getUrl());
 }
 

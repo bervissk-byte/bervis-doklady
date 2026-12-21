@@ -222,9 +222,10 @@ async function submit(orderId) {
 async function loadSettings() {
   try {
     const s = await api('getSettings');
-    for (const k of ['flowiiApiKey', 'flowiiPassword', 'anthropicApiKey', 'appPin']) { $('#' + k).value = ''; $('#' + k).placeholder = s[k] || 'nezadané'; }
+    for (const k of ['flowiiApiKey', 'flowiiPassword', 'geminiApiKey', 'anthropicApiKey', 'appPin']) { $('#' + k).value = ''; $('#' + k).placeholder = s[k] || 'nezadané'; }
     $('#flowiiUser').value = s.flowiiUser || '';
     $('#flowiiCompanyId').value = s.flowiiCompanyId || '';
+    $('#geminiModel').value = s.geminiModel || '';
     $('#rules').value = s.rules || '';
     $('#apiUrlSetting').value = getApiUrl();
     $('#apiUrlSettingRow').hidden = IN_GAS;
@@ -245,7 +246,7 @@ function fillCatSelects(categories) {
 function setupSettings() {
   $('#saveSettings').addEventListener('click', async () => {
     const body = {};
-    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'anthropicApiKey', 'appPin', 'rules']) body[k] = $('#' + k).value;
+    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'geminiApiKey', 'geminiModel', 'anthropicApiKey', 'appPin', 'rules']) body[k] = $('#' + k).value;
     if (!IN_GAS && $('#apiUrlSetting').value.trim()) setApiUrl($('#apiUrlSetting').value);
     body.categoryMap = { material: $('#catMaterial').value, rezia: $('#catRezia').value, mzdy: $('#catMzdy').value };
     try {
@@ -255,6 +256,10 @@ function setupSettings() {
       state.status = await api('status');
       $('#setupHint').hidden = state.status.flowiiReady && state.status.aiReady;
     } catch (e) { $('#testOut').textContent = e.message; }
+  });
+  $('#testAi').addEventListener('click', async () => {
+    $('#testOut').textContent = 'Overujem rozpoznávanie… (najprv uložte kľúč)';
+    try { const r = await api('testAi'); $('#testOut').textContent = r.ok ? `✓ Rozpoznávanie funguje (${r.provider}, ${r.model}).` : '✗ Odpoveď nesedí.'; } catch (e) { $('#testOut').textContent = '✗ ' + e.message; }
   });
   $('#testDrive').addEventListener('click', async () => {
     $('#testOut').textContent = 'Overujem Google Drive…';
