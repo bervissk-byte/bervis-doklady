@@ -11,7 +11,7 @@ var MODEL = 'claude-opus-5-5';
 var ROOT_FOLDER = 'Doklady';
 var CATEGORIES = { material: 'Materiál', rezia: 'Réžia', mzdy: 'Mzdy' };
 var SECRET_FIELDS = ['flowiiApiKey', 'flowiiPassword', 'geminiApiKey', 'anthropicApiKey', 'appPin'];
-var PLAIN_FIELDS = ['flowiiUser', 'flowiiCompanyId', 'geminiModel', 'rules', 'categoryMap', 'carMap'];
+var PLAIN_FIELDS = ['flowiiUser', 'flowiiCompanyId', 'geminiModel', 'rules', 'categoryMap', 'carMap', 'invoiceMode'];
 var GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 var FLOWII_BASE = 'https://api.flowii.com';
 var JSONAPI = 'application/vnd.api+json';
@@ -135,6 +135,7 @@ function publicCfg_(c) {
   out.geminiModel = c.geminiModel || '';
   out.rules = c.rules || '';
   out.carMap = c.carMap || DEFAULT_CARS;
+  out.invoiceMode = c.invoiceMode || 'vydavok';
   out.categoryMap = c.categoryMap || {};
   return out;
 }
@@ -955,9 +956,31 @@ function submit_(p) {
   } finally { lock.releaseLock(); }
 
   var target = d.target || (d.doc_type === 'faktura' ? 'faktura' : 'vydavok');
+  // FLOWii API pri prijatej faktúre (typ 7) zahadzuje položky a sumu → predvolene sa faktúra zapisuje ako výdavok so sumou a DPH
+  var invoiceAsDoc = target === 'faktura' && cfg_().invoiceMode === 'doklad';
   var flowiiId, extra = {};
   try {
-    if (target === 'faktura') {
+    if (target === 'faktura' && !invoiceAsDoc) {
+      if (d.paid !== true && d.paid !== false) { updateHistory_(p.id, { status: 'rozpracovane' }); throw new Error('Potvrďte, či je faktúra zaplatená.'); }
+      var money2 = function (n) { return n == null ? '' : Number(n).toFixed(2).replace('.', ',') + ' €'; };
+      var itemsTxt = (d.items || []).map(function (it) { return it.name + ' ' + (it.quantity || 1) + ' ' + (it.unit || 'ks') + ' × ' + money2(it.unit_price) + ' bez DPH, DPH ' + (it.vat_rate != null ? it.vat_rate : d.main_vat_rate) + ' %'; }).join('; ');
+      var invNote = [
+        d.description, car ? 'Auto: ' + car.plate + (car.label ? ' ' + car.label : '') : null,
+        'Dodávateľ: ' + (d.supplier_name || '?'), d.supplier_ico ? 'IČO: ' + d.supplier_ico : null, d.supplier_dic ? 'DIČ: ' + d.supplier_dic : null, d.supplier_ic_dph ? 'IČ DPH: ' + d.supplier_ic_dph : null,
+        d.document_number ? 'Číslo faktúry: ' + d.document_number : null, d.variable_symbol ? 'VS: ' + d.variable_symbol : null,
+        d.issue_date ? 'Vystavená: ' + d.issue_date : null, d.taxable_date ? 'DUZP: ' + d.taxable_date : null, d.due_date ? 'Splatná: ' + d.due_date : null,
+        'Bez DPH: ' + money2(base) + ', DPH: ' + money2(d.vat_amount != null ? d.vat_amount : (total != null && base != null ? total - base : null)) + ', s DPH: ' + money2(total),
+        d.paid ? 'Zaplatená ' + (d.payment_date || '') : 'Nezaplatená',
+        itemsTxt ? 'Položky: ' + itemsTxt : null, d.note || null, 'Zapísané aplikáciou Doklady',
+      ].filter(Boolean).join(' | ').slice(0, 2000);
+      flowiiId = f.createExpense({
+        date: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'),
+        dueDate: d.due_date, paid: d.paid === true, paymentDate: d.payment_date || null,
+        amount: base, taxedAmount: total, vatRate: rate, purpose: purpose, note: invNote,
+        categoryId: catId, orderId: orderId, currencyId: l.currencyId,
+      });
+      extra.invoiceAsExpense = true;
+    } else if (invoiceAsDoc) {
       var ico = d.supplier_ico ? String(d.supplier_ico).replace(/\s+/g, '') : null;
       var partnerId = d.supplier_name || ico ? f.findPartner(ico, d.supplier_name) : null;
       if (partnerId && !p.allowDuplicate && total != null) {
@@ -1018,7 +1041,7 @@ function submit_(p) {
     status: 'odoslane', sentAt: new Date().toISOString(), flowiiId: flowiiId, driveUrl: driveUrl, drivePath: drivePath, fileError: fileError,
     final: d, kind: target, supplier: d.supplier_name, category: d.category, orderId: orderId, orderName: order ? order.name : null, description: d.description, total: total, issueDate: d.issue_date || null, categoryMissing: !catId,
   });
-  return { ok: true, kind: target, serial: extra.serial || null, partnerCreated: !!extra.partnerCreated, duplicateWarning: [extra.amountWarning, extra.paymentError].filter(Boolean).join(' ') || null, paymentId: extra.paymentId || null, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: target === 'vydavok' && !catId, orderName: order ? order.name : null };
+  return { ok: true, kind: invoiceAsDoc ? 'faktura' : 'vydavok', invoiceAsExpense: !!extra.invoiceAsExpense, serial: extra.serial || null, partnerCreated: !!extra.partnerCreated, duplicateWarning: [extra.amountWarning, extra.paymentError].filter(Boolean).join(' ') || null, paymentId: extra.paymentId || null, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: !invoiceAsDoc && !catId, orderName: order ? order.name : null };
 }
 
 // ---------------------------------------------------------------- Google Drive

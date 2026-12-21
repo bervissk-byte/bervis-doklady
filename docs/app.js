@@ -258,7 +258,7 @@ async function submit(orderId) {
       r = await api('submit', { id: cur.id, draft: cur.draft, allowDuplicate: true });
     }
     const d = cur.draft;
-    $('#doneText').innerHTML = `${r.kind === 'faktura' ? 'Prijatá faktúra' : 'Výdavok'}: ${esc(d.supplier_name || 'Doklad')} · <b>${money(d.total_with_vat)}</b><br>${esc(CAT[d.category] || '')}${r.orderName ? ` → ${esc(r.orderName)}` : ' · bez zákazky'}`;
+    $('#doneText').innerHTML = `${r.kind === 'faktura' ? 'Prijatá faktúra' : r.invoiceAsExpense ? 'Faktúra → výdavok' : 'Výdavok'}: ${esc(d.supplier_name || 'Doklad')} · <b>${money(d.total_with_vat)}</b><br>${esc(CAT[d.category] || '')}${r.orderName ? ` → ${esc(r.orderName)}` : ' · bez zákazky'}`;
     const warns = [];
     if (r.duplicateWarning) warns.push(r.duplicateWarning);
     if (r.partnerCreated) warns.push('Dodávateľ ' + (d.supplier_name || '') + ' bol vo FLOWii nový – založil som ho.');
@@ -292,6 +292,7 @@ async function loadSettings() {
     $('#geminiModel').value = s.geminiModel || '';
     $('#rules').value = s.rules || '';
     $('#carMap').value = s.carMap || '';
+    $('#invoiceMode').value = s.invoiceMode || 'vydavok';
     $('#apiUrlSetting').value = getApiUrl();
     $('#apiUrlSettingRow').hidden = IN_GAS;
     state.categoryMap = s.categoryMap || {};
@@ -311,7 +312,7 @@ function fillCatSelects(categories) {
 function setupSettings() {
   async function saveAll() {
     const body = {};
-    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'geminiApiKey', 'geminiModel', 'anthropicApiKey', 'appPin', 'rules', 'carMap']) body[k] = $('#' + k).value;
+    for (const k of ['flowiiApiKey', 'flowiiUser', 'flowiiPassword', 'flowiiCompanyId', 'geminiApiKey', 'geminiModel', 'anthropicApiKey', 'appPin', 'rules', 'carMap', 'invoiceMode']) body[k] = $('#' + k).value;
     if (!IN_GAS && $('#apiUrlSetting').value.trim()) setApiUrl($('#apiUrlSetting').value);
     body.categoryMap = { material: $('#catMaterial').value, rezia: $('#catRezia').value, mzdy: $('#catMzdy').value };
     await api('saveSettings', body);

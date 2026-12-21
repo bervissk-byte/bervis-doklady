@@ -86,7 +86,7 @@ async function sendChecked() {
         res = await api('submit', { id: r.id, draft: { ...r.draft, order_id: r.draft.order_id || 'none' }, allowDuplicate: true });
       }
       r.status = 'sent'; r.checked = false;
-      r.msg = (res.kind === 'faktura' ? 'prijatá faktúra' : 'výdavok') + ' vo FLOWii' + (res.categoryMissing ? ' (chýba kategória)' : '') + (res.fileError ? ' (fotka neuložená)' : '');
+      r.msg = (res.kind === 'faktura' ? 'prijatá faktúra' : res.invoiceAsExpense ? 'faktúra → výdavok' : 'výdavok') + ' vo FLOWii' + (res.categoryMissing ? ' (chýba kategória)' : '') + (res.fileError ? ' (fotka neuložená)' : '');
     } catch (e) { r.status = 'ready'; r.msg = 'chyba: ' + e.message; }
     render();
   }
