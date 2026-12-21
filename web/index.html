@@ -64,6 +64,14 @@
       <button class="kind" data-kind="faktura">📄 Prijatá faktúra</button>
       <button class="kind" data-kind="vydavok">🧾 Bloček → výdavok</button>
     </div>
+    <div id="paidBox" class="paidbox" hidden>
+      <p class="paidq">Je faktúra zaplatená?</p>
+      <div class="kinds">
+        <button class="paid" data-paid="yes">✅ Áno, zaplatená</button>
+        <button class="paid" data-paid="no">⏳ Nie, nezaplatená</button>
+      </div>
+      <label id="paidDateRow" hidden>Dátum úhrady<input id="ePaidDate" type="date"></label>
+    </div>
     <div class="cats" id="cats">
       <button class="cat" data-cat="material">🧱<br>Materiál</button>
       <button class="cat" data-cat="rezia">🏢<br>Réžia</button>
@@ -86,6 +94,16 @@
       <label>Suma s DPH (€)<input id="eTotal" type="number" inputmode="decimal" step="0.01"></label>
       <label>Dátum<input id="eDate" type="date"></label>
       <label>Dodávateľ<input id="eSupplier"></label>
+      <label>IČO<input id="eIco" inputmode="numeric"></label>
+      <label>DIČ<input id="eDic"></label>
+      <label>IČ DPH<input id="eIcDph"></label>
+      <label>Číslo faktúry<input id="eNumber"></label>
+      <label>Variabilný symbol<input id="eVs"></label>
+      <label>Dátum zdaniteľného plnenia<input id="eTaxDate" type="date"></label>
+      <label>Splatnosť<input id="eDue" type="date"></label>
+      <label>Suma bez DPH (€)<input id="eBase" type="number" inputmode="decimal" step="0.01"></label>
+      <label>DPH (€)<input id="eVat" type="number" inputmode="decimal" step="0.01"></label>
+      <p id="eItems" class="muted"></p>
       <label>Poznámka<input id="eNote"></label>
     </details>
     <button id="cancelBtn" class="btn ghost">Zahodiť doklad</button>

@@ -333,7 +333,7 @@ function flowii_() {
       'company-id': cid,
       type: 2,
       'created-date': x.date ? x.date + 'T00:00:00' : undefined,
-      'payment-date': x.paid && x.date ? x.date + 'T00:00:00' : undefined,
+      'payment-date': x.paid && (x.paymentDate || x.date) ? (x.paymentDate || x.date) + 'T00:00:00' : undefined,
       'due-date': !x.paid && x.dueDate ? x.dueDate + 'T00:00:00' : undefined,
       amount: x.amount != null ? x.amount : undefined,
       'taxed-amount': x.taxedAmount != null ? x.taxedAmount : undefined,
@@ -346,6 +346,7 @@ function flowii_() {
     if (x.currencyId) relationships.currency = { data: { type: 'currency', id: String(x.currencyId) } };
     if (x.categoryId) relationships.category = { data: { type: 'cash-flow-category', id: String(x.categoryId) } };
     if (x.orderId) relationships['order-allocations'] = { data: [{ type: 'order-allocation', attributes: { proportion: 100 }, relationships: { order: { data: { type: 'order', id: String(x.orderId) } } } }] };
+    if (x.invoiceId) relationships.invoice = { data: { type: 'invoice', id: Number(x.invoiceId) } };
     var r = request('POST', '/cashflow', { body: { data: { type: 'cash-flow', attributes: attributes, relationships: relationships } } });
     return r && r.data && r.data.id ? String(r.data.id) : null;
   }
@@ -373,18 +374,23 @@ function flowii_() {
     return u;
   }
 
-  function unitId() {
+  function unitId(name) {
     var props = PropertiesService.getScriptProperties();
-    var u = props.getProperty('flowiiUnitId');
-    if (u) return u;
-    try {
-      var r = request('GET', '/units');
-      var list = (r && r.data) || [];
-      var pick = list.filter(function (x) { return /^ks\.?$/i.test(((x.attributes || {}).name || '').trim()); })[0] || list[0];
-      u = pick ? String(pick.id) : null;
-    } catch (e) { u = null; }
-    if (u) props.setProperty('flowiiUnitId', u);
-    return u;
+    var map = null;
+    try { map = JSON.parse(props.getProperty('flowiiUnits') || 'null'); } catch (e) {}
+    if (!map) {
+      map = {};
+      try {
+        var r = request('GET', '/units');
+        ((r && r.data) || []).forEach(function (x) { map[norm_((x.attributes || {}).name).replace(/[^a-z0-9]/g, '')] = String(x.id); });
+      } catch (e) {}
+      props.setProperty('flowiiUnits', JSON.stringify(map));
+    }
+    var k = norm_(name || 'ks').replace(/[^a-z0-9]/g, '');
+    var alias = { m2: ['m2', 'mm2', 'm'], ks: ['ks', 'kus', 'kusy', 'pc', 'pcs'], bal: ['bal', 'balenie'], hod: ['hod', 'h', 'hodina'], kg: ['kg'], l: ['l', 'liter'] };
+    if (map[k]) return map[k];
+    for (var a in alias) if (alias[a].indexOf(k) >= 0) { for (var i = 0; i < alias[a].length; i++) if (map[alias[a][i]]) return map[alias[a][i]]; }
+    return map.ks || map.kus || Object.keys(map).map(function (x) { return map[x]; })[0] || null;
   }
 
   function documentCategories() {
@@ -444,9 +450,13 @@ function flowii_() {
     if (x.numberingId) rel['numbering-sequence'] = { data: { type: 'numbering-sequence', id: String(x.numberingId) } };
     if (x.partnerId) rel.partner = { data: { type: 'partner', id: String(x.partnerId) } };
     if (x.categoryId) rel.category = { data: { type: 'document-category', id: String(x.categoryId) } };
-    var item = { type: 'item', attributes: { name: x.itemName, quantity: 1, 'unit-price': x.amount, 'unit-price-type': x.priceWithVat ? 0 : 1, 'vat-rate': x.vatRate != null ? x.vatRate : 23 } };
-    if (x.unitId) item.relationships = { 'unit-of-measure': { data: { type: 'unit-of-measure', id: String(x.unitId) } } };
-    rel.items = { data: [item] };
+    var lines = (x.items && x.items.length) ? x.items : [{ name: x.itemName, quantity: 1, unit: 'ks', unitPrice: x.amount, priceWithVat: x.priceWithVat, vatRate: x.vatRate }];
+    rel.items = { data: lines.map(function (it) {
+      var item = { type: 'item', attributes: { name: String(it.name || 'Položka').slice(0, 250), quantity: Number(it.quantity) || 1, 'unit-price': Number(it.unitPrice) || 0, 'unit-price-type': it.priceWithVat ? 0 : 1, 'vat-rate': it.vatRate != null ? Number(it.vatRate) : 23 } };
+      var uid = unitId(it.unit);
+      if (uid) item.relationships = { 'unit-of-measure': { data: { type: 'unit-of-measure', id: uid } } };
+      return item;
+    }) };
     if (x.orderId) rel['order-allocations'] = { data: [{ type: 'order-allocation', attributes: { proportion: 100 }, relationships: { order: { data: { type: 'order', id: String(x.orderId) } } } }] };
     if (x.serialNr) attributes['serial-nr'] = String(x.serialNr).slice(0, 40);
     var r;
@@ -480,6 +490,26 @@ function lookups_(force) {
 }
 
 function norm_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+
+/** Položky faktúry z rozpoznania; ak nesedia so súčtom, použije sa jedna súhrnná položka. */
+function invoiceItems_(d, total, base) {
+  var items = (d.items || []).filter(function (it) { return it && it.name && it.unit_price != null; }).map(function (it) {
+    return { name: it.name, quantity: Number(it.quantity) || 1, unit: it.unit || 'ks', unitPrice: Math.round(Number(it.unit_price) * 10000) / 10000, vatRate: it.vat_rate != null ? Number(it.vat_rate) : (d.main_vat_rate != null ? Number(d.main_vat_rate) : 23), priceWithVat: false };
+  });
+  if (!items.length) return null;
+  var sumBase = 0, sumTotal = 0;
+  items.forEach(function (it) { var b = it.quantity * it.unitPrice; sumBase += b; sumTotal += b * (1 + it.vatRate / 100); });
+  var ref = total != null ? total : null;
+  if (ref != null && Math.abs(sumTotal - ref) > Math.max(0.05, ref * 0.002)) {
+    var diff = Math.round((ref - sumTotal) * 100) / 100;
+    if (Math.abs(diff) <= Math.max(1, ref * 0.01)) {
+      items.push({ name: 'Zaokrúhlenie', quantity: 1, unit: 'ks', unitPrice: diff, vatRate: 0, priceWithVat: true });
+    } else {
+      return null; // položky nesedia so sumou faktúry – radšej jedna súhrnná položka so správnou sumou
+    }
+  }
+  return items;
+}
 
 function docCategoryId_(key, f) {
   var props = PropertiesService.getScriptProperties();
@@ -658,11 +688,15 @@ var EXTRACTION_SCHEMA = {
     doc_type: { type: 'string', enum: ['faktura', 'blocek', 'mzdy', 'ine'], description: 'faktura = faktúra, blocek = pokladničný doklad / eKasa, mzdy = výplatná páska alebo odvody' },
     supplier_name: nullable_('string'),
     supplier_ico: nullable_('string'),
+    supplier_dic: nullable_('string', 'DIČ dodávateľa'),
+    supplier_ic_dph: nullable_('string', 'IČ DPH dodávateľa, napr. SK2020...'),
     document_number: nullable_('string'),
     variable_symbol: nullable_('string'),
     issue_date: nullable_('string', 'YYYY-MM-DD'),
     due_date: nullable_('string', 'YYYY-MM-DD'),
-    paid: { type: 'boolean', description: 'true pre bloček alebo už uhradený doklad' },
+    taxable_date: nullable_('string', 'dátum dodania / zdaniteľného plnenia YYYY-MM-DD'),
+    payment_date: nullable_('string', 'dátum úhrady YYYY-MM-DD, ak je na doklade (bloček = dátum nákupu)'),
+    paid: { type: ['boolean', 'null'], description: 'true = bloček alebo na doklade je uvedené uhradené/zaplatené (hotovosť, karta, záloha); false = na doklade je výslovne neuhradené; null = z dokladu sa to nedá zistiť (bežná faktúra na prevod)' },
     total_with_vat: nullable_('number'),
     total_without_vat: nullable_('number'),
     vat_amount: nullable_('number'),
@@ -672,10 +706,24 @@ var EXTRACTION_SCHEMA = {
     category: { type: 'string', enum: ['material', 'rezia', 'mzdy'] },
     order_id: nullable_('string', 'ID zákazky zo zoznamu alebo null'),
     order_candidates: { type: 'array', items: { type: 'string' }, description: 'ID max 3 najpravdepodobnejších zákaziek zo zoznamu, od najlepšej; aj keď si nie si istý' },
+    items: {
+      type: 'array', description: 'VŠETKY položky z dokladu v poradí ako na doklade (pri bločku môže byť prázdne)',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          name: { type: 'string', description: 'názov položky presne ako na doklade' },
+          quantity: { type: 'number' },
+          unit: nullable_('string', 'merná jednotka ako na doklade, napr. ks, m2, kg, bal, hod'),
+          unit_price: { type: 'number', description: 'jednotková cena BEZ DPH (po zľave)' },
+          vat_rate: { type: 'number', description: 'sadzba DPH v %, napr. 23' },
+        },
+        required: ['name', 'quantity', 'unit', 'unit_price', 'vat_rate'],
+      },
+    },
     reason: { type: 'string', description: 'jedna veta prečo táto kategória a zákazka' },
     confidence: { type: 'string', enum: ['vysoka', 'stredna', 'nizka'] },
   },
-  required: ['doc_type', 'supplier_name', 'supplier_ico', 'document_number', 'variable_symbol', 'issue_date', 'due_date', 'paid', 'total_with_vat', 'total_without_vat', 'vat_amount', 'main_vat_rate', 'currency', 'description', 'category', 'order_id', 'order_candidates', 'reason', 'confidence'],
+  required: ['doc_type', 'supplier_name', 'supplier_ico', 'supplier_dic', 'supplier_ic_dph', 'document_number', 'variable_symbol', 'issue_date', 'due_date', 'taxable_date', 'payment_date', 'paid', 'total_with_vat', 'total_without_vat', 'vat_amount', 'main_vat_rate', 'currency', 'description', 'category', 'order_id', 'order_candidates', 'items', 'reason', 'confidence'],
 };
 
 var VOICE_SCHEMA = {
@@ -698,6 +746,7 @@ var SYSTEM_PROMPT = 'Si účtovný asistent slovenskej stavebnej firmy BERVIS (z
   '- mzdy: platba IBA za prácu – faktúry subdodávateľov za prácu/montáž zateplenia, odvody do poisťovní, výplaty a hotovostné platby brigádnikom.\n' +
   '- material: všetok materiál (izolanty, polystyrén, minerálna vlna, kotvy, hmoždinky, lepidlá, omietky, sieťky, stavebniny, farby) a tiež dodávatelia lešenia – prenájom a montáž lešenia.\n' +
   '- rezia: všetko ostatné – leasingy, telefóny, internet, právne a marketingové služby, tonery, papier, kopírovanie, PHM a servis áut, poštovné, živnostenské a iné poplatky, kancelária, softvér, poistenie.\n' +
+  'Pri faktúre vypíš do items VŠETKY položky (názov, množstvo, jednotka, jednotková cena bez DPH po zľave, sadzba DPH). Nevynechaj žiadnu.\n' +
   'Ak faktúra obsahuje prácu aj materiál, rozhodni podľa väčšej časti sumy. Do reason napíš krátko prečo.\n' +
   'Zákazku priraď len vtedy, keď to z dokladu alebo z doterajších rozhodnutí rozumne vyplýva (adresa stavby, meno klienta, poznámka, rovnaký dodávateľ ako predtým). Inak order_id = null.\n' +
   'Dátumy vráť ako YYYY-MM-DD. Sumy ako čísla s bodkou. Ak údaj nevidno, daj null. Nevymýšľaj si.';
@@ -850,18 +899,28 @@ function submit_(p) {
           return { ok: false, needConfirm: true, message: 'Od dodávateľa ' + (d.supplier_name || '') + ' už vo FLOWii je prijatá faktúra na ' + total.toFixed(2) + ' € (č. ' + (same[0]['serial-nr'] || '?') + '). Zapísať aj tak?' };
         }
       }
-      if (!partnerId && (d.supplier_name || ico)) { partnerId = f.createPartner({ name: d.supplier_name || ('IČO ' + ico), ico: ico }); extra.partnerCreated = true; }
+      if (d.paid !== true && d.paid !== false) { updateHistory_(p.id, { status: 'rozpracovane' }); throw new Error('Potvrďte, či je faktúra zaplatená.'); }
+      if (!partnerId && (d.supplier_name || ico)) { partnerId = f.createPartner({ name: d.supplier_name || ('IČO ' + ico), ico: ico, dic: d.supplier_dic, icDph: d.supplier_ic_dph }); extra.partnerCreated = true; }
       var cdId = f.companyDataId();
       var inv = f.createInvoice({
-        issueDate: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'), dueDate: d.due_date,
+        issueDate: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'), dueDate: d.due_date, deliveryDate: d.taxable_date || null,
         variableSymbol: d.variable_symbol || d.document_number || null,
         currencyId: l.currencyId, companyDataId: cdId, userId: f.selfUserId(), numberingId: cdId ? f.numberingSequence(cdId) : null, partnerId: partnerId,
         categoryId: docCategoryId_(d.category, f), orderId: orderId,
         itemName: ([d.description, d.document_number ? 'faktúra č. ' + d.document_number : null].filter(Boolean).join(', ') || 'Prijatá faktúra').slice(0, 200),
         amount: total != null ? total : base, priceWithVat: total != null, vatRate: rate,
-        unitId: f.unitId(), serialNr: d.document_number || null,
+        items: invoiceItems_(d, total, base), serialNr: d.document_number || null,
       });
       flowiiId = inv.id; extra.serial = inv.serial;
+      if (d.paid === true && flowiiId) {
+        try {
+          extra.paymentId = f.createExpense({
+            date: d.payment_date || d.issue_date, paymentDate: d.payment_date || d.issue_date, paid: true,
+            amount: base, taxedAmount: total, vatRate: rate, purpose: ('Úhrada faktúry ' + (d.document_number || '') + ' ' + (d.supplier_name || '')).trim().slice(0, 250),
+            note: 'Zapísané aplikáciou Doklady', categoryId: catId, orderId: orderId, currencyId: l.currencyId, invoiceId: flowiiId,
+          });
+        } catch (e) { extra.paymentError = 'Faktúra je zapísaná, ale úhradu sa nepodarilo zapísať: ' + e.message; }
+      }
       // Kontrola: FLOWii občas položku neprijme a faktúra má 0 €
       if (partnerId && total) {
         var check = f.partnerInvoices(partnerId).filter(function (a) { return Math.abs(Number(a['taxed-gross-amount']) - total) < 0.01; });
@@ -870,7 +929,7 @@ function submit_(p) {
     } else {
       flowiiId = f.createExpense({
         date: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'),
-        dueDate: d.due_date, paid: d.doc_type === 'blocek' || d.paid,
+        dueDate: d.due_date, paid: d.doc_type === 'blocek' || d.paid !== false, paymentDate: d.payment_date || null,
         amount: base, taxedAmount: total, vatRate: rate, purpose: purpose, note: note,
         categoryId: catId, orderId: orderId, currencyId: l.currencyId,
       });
@@ -891,7 +950,7 @@ function submit_(p) {
     status: 'odoslane', sentAt: new Date().toISOString(), flowiiId: flowiiId, driveUrl: driveUrl, drivePath: drivePath, fileError: fileError,
     final: d, kind: target, supplier: d.supplier_name, category: d.category, orderId: orderId, orderName: order ? order.name : null, description: d.description, total: total, issueDate: d.issue_date || null, categoryMissing: !catId,
   });
-  return { ok: true, kind: target, serial: extra.serial || null, partnerCreated: !!extra.partnerCreated, duplicateWarning: extra.amountWarning || null, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: target === 'vydavok' && !catId, orderName: order ? order.name : null };
+  return { ok: true, kind: target, serial: extra.serial || null, partnerCreated: !!extra.partnerCreated, duplicateWarning: [extra.amountWarning, extra.paymentError].filter(Boolean).join(' ') || null, paymentId: extra.paymentId || null, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: target === 'vydavok' && !catId, orderName: order ? order.name : null };
 }
 
 // ---------------------------------------------------------------- Google Drive

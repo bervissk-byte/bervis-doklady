@@ -127,6 +127,17 @@ function renderAssign() {
   $('#eDate').value = d.issue_date || '';
   $('#eSupplier').value = d.supplier_name || '';
   $('#eNote').value = d.note || '';
+  const fa = d.target === 'faktura';
+  $('#paidBox').hidden = !fa;
+  $('#paidBox').classList.toggle('ask', fa && typeof d.paid !== 'boolean');
+  document.querySelectorAll('.paid').forEach((b) => b.classList.toggle('on', (b.dataset.paid === 'yes' && d.paid === true) || (b.dataset.paid === 'no' && d.paid === false)));
+  $('#paidDateRow').hidden = d.paid !== true;
+  $('#ePaidDate').value = d.payment_date || '';
+  $('#eIco').value = d.supplier_ico || ''; $('#eDic').value = d.supplier_dic || ''; $('#eIcDph').value = d.supplier_ic_dph || '';
+  $('#eNumber').value = d.document_number || ''; $('#eVs').value = d.variable_symbol || '';
+  $('#eTaxDate').value = d.taxable_date || ''; $('#eDue').value = d.due_date || '';
+  $('#eBase').value = d.total_without_vat ?? ''; $('#eVat').value = d.vat_amount ?? '';
+  $('#eItems').textContent = (d.items || []).length ? `Položky (${d.items.length}): ` + d.items.map((i) => `${i.name} ${i.quantity} ${i.unit || ''} × ${i.unit_price} €`).join('; ') : '';
   $('#otherPanel').hidden = true;
   $('#voiceText').textContent = d.reason ? `💡 ${d.reason}` : '';
 }
@@ -151,6 +162,17 @@ function setupAssign() {
   bind('#eDate', 'issue_date', (v) => v || null);
   bind('#eSupplier', 'supplier_name');
   bind('#eNote', 'note');
+  bind('#eIco', 'supplier_ico'); bind('#eDic', 'supplier_dic'); bind('#eIcDph', 'supplier_ic_dph');
+  bind('#eNumber', 'document_number'); bind('#eVs', 'variable_symbol');
+  bind('#eTaxDate', 'taxable_date', (v) => v || null); bind('#eDue', 'due_date', (v) => v || null);
+  bind('#eBase', 'total_without_vat', (v) => (v === '' ? null : Number(v))); bind('#eVat', 'vat_amount', (v) => (v === '' ? null : Number(v)));
+  bind('#ePaidDate', 'payment_date', (v) => v || null);
+  document.querySelectorAll('.paid').forEach((b) => b.addEventListener('click', () => {
+    const d = state.current.draft;
+    d.paid = b.dataset.paid === 'yes';
+    if (d.paid && !d.payment_date) d.payment_date = new Date().toISOString().slice(0, 10);
+    renderAssign();
+  }));
 }
 
 // ---------- Hlas ----------
@@ -206,6 +228,13 @@ async function submit(orderId) {
   const cur = state.current;
   if (!cur) return;
   cur.draft.order_id = orderId;
+  if (cur.draft.target === 'faktura' && cur.draft.paid !== true && cur.draft.paid !== false) {
+    $('#paidBox').classList.remove('need'); void $('#paidBox').offsetWidth; $('#paidBox').classList.add('need');
+    $('#paidBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    say('Je faktúra zaplatená?');
+    return;
+  }
+  if (cur.draft.target === 'faktura' && cur.draft.paid === true && !cur.draft.payment_date) { $('#ePaidDate').focus(); say('Zadaj dátum úhrady'); return; }
   try {
     busy('Ukladám do FLOWii…');
     let r = await api('submit', { id: cur.id, draft: cur.draft });

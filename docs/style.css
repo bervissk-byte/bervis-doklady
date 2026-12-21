@@ -82,3 +82,13 @@ table.bulk img.thumb { width: 56px; height: 56px; object-fit: cover; border-radi
 .kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
 .kind { min-height: 44px; border-radius: var(--radius); background: #fff; border: 2px solid var(--line); font-size: 15px; font-weight: 600; color: var(--fg); }
 .kind.on { border-color: var(--primary); color: var(--primary); background: #e3f2f7; }
+
+.paidbox { background: #fff7db; border: 2px solid var(--accent, #FABE11); border-radius: var(--radius); padding: 10px; margin-bottom: 10px; }
+.paidbox.need { animation: pulse 1s 2; }
+.paidq { margin: 0 0 8px; font-weight: 700; }
+.paid { min-height: 44px; border-radius: var(--radius); background: #fff; border: 2px solid var(--line); font-size: 15px; font-weight: 600; color: var(--fg); }
+.paid.on { border-color: var(--primary); background: var(--primary); color: #fff; }
+.paidbox label { display: block; margin-top: 8px; }
+@keyframes pulse { 50% { transform: scale(1.03); } }
+select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
+.paidbox.ask .paidq::after { content: " Vyberte, prosím."; color: #b45309; }

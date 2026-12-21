@@ -93,6 +93,16 @@ table.bulk img.thumb { width: 56px; height: 56px; object-fit: cover; border-radi
 .kind { min-height: 44px; border-radius: var(--radius); background: #fff; border: 2px solid var(--line); font-size: 15px; font-weight: 600; color: var(--fg); }
 .kind.on { border-color: var(--primary); color: var(--primary); background: #e3f2f7; }
 
+.paidbox { background: #fff7db; border: 2px solid var(--accent, #FABE11); border-radius: var(--radius); padding: 10px; margin-bottom: 10px; }
+.paidbox.need { animation: pulse 1s 2; }
+.paidq { margin: 0 0 8px; font-weight: 700; }
+.paid { min-height: 44px; border-radius: var(--radius); background: #fff; border: 2px solid var(--line); font-size: 15px; font-weight: 600; color: var(--fg); }
+.paid.on { border-color: var(--primary); background: var(--primary); color: #fff; }
+.paidbox label { display: block; margin-top: 8px; }
+@keyframes pulse { 50% { transform: scale(1.03); } }
+select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
+.paidbox.ask .paidq::after { content: " Vyberte, prosím."; color: #b45309; }
+
 </style>
 </head>
 <body class="desk" data-app-url="<?= appUrl ?>">
@@ -119,7 +129,7 @@ table.bulk img.thumb { width: 56px; height: 56px; object-fit: cover; border-radi
     </div>
     <table class="bulk">
       <thead><tr>
-        <th><input type="checkbox" id="checkAll" aria-label="Označiť všetky"></th><th>Doklad</th><th>Dodávateľ</th><th>Dátum</th><th>Suma s DPH</th><th>Kategória</th><th>Zákazka</th><th>Stav</th>
+        <th><input type="checkbox" id="checkAll" aria-label="Označiť všetky"></th><th>Doklad</th><th>Dodávateľ</th><th>Dátum</th><th>Suma s DPH</th><th>Kategória</th><th>Zákazka</th><th>Zaplatená</th><th>Stav</th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
@@ -298,6 +308,9 @@ async function sendChecked() {
   if (!todo.length) return;
   $('#sendBtn').disabled = true;
   for (const r of todo) {
+    const isInv = (r.draft.target || (r.draft.doc_type === 'faktura' ? 'faktura' : 'vydavok')) === 'faktura';
+    if (isInv && typeof r.draft.paid !== 'boolean') { r.msg = 'vyberte, či je zaplatená'; render(); continue; }
+    if (isInv && r.draft.paid && !r.draft.payment_date) { r.msg = 'doplňte dátum úhrady'; render(); continue; }
     try {
       r.status = 'sending'; r.msg = 'odosielam…'; render();
       let res = await api('submit', { id: r.id, draft: { ...r.draft, order_id: r.draft.order_id || 'none' } });
@@ -318,6 +331,15 @@ function orderOptions(sel) {
   return ['<option value="">— bez zákazky —</option>', ...orders.map((o) => `<option value="${esc(o.id)}" ${o.id === d ? 'selected' : ''}>${esc(o.name)}${o.partner ? ' – ' + esc(o.partner) : ''}</option>`)].join('');
 }
 
+function paidCell(d, editable) {
+  const inv = (d.target || (d.doc_type === 'faktura' ? 'faktura' : 'vydavok')) === 'faktura';
+  if (!inv) return '<span class="muted">bloček</span>';
+  const v = d.paid === true ? 'yes' : d.paid === false ? 'no' : '';
+  const dis = editable ? '' : 'disabled';
+  return `<select data-f="paid" ${dis}${v ? '' : ' class="need"'}><option value="" ${v ? '' : 'selected'}>— zaplatená? —</option><option value="yes" ${v === 'yes' ? 'selected' : ''}>áno</option><option value="no" ${v === 'no' ? 'selected' : ''}>nie</option></select>`
+    + (d.paid === true ? `<input type="date" data-f="payment_date" value="${esc(d.payment_date || '')}" ${dis}>` : '');
+}
+
 function render() {
   const done = rows.filter((r) => r.status === 'sent').length;
   const ready = rows.filter((r) => r.status === 'ready').length;
@@ -335,6 +357,7 @@ function render() {
       <td><input type="number" step="0.01" data-f="total_with_vat" value="${d.total_with_vat ?? ''}" style="width:110px" ${editable ? '' : 'disabled'}></td>
       <td><select data-f="category" ${editable ? '' : 'disabled'}>${Object.entries(CAT).map(([k, v]) => `<option value="${k}" ${d.category === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
       <td><select data-f="order_id" ${editable ? '' : 'disabled'}>${orderOptions(d.order_id)}</select></td>
+      <td>${paidCell(d, editable)}</td>
       <td><span class="pill ${pill}">${esc(r.msg)}</span>${r.duplicate ? `<div class="muted">už odoslané ${new Date(r.duplicate.sentAt).toLocaleDateString('sk-SK')}</div>` : ''}</td>
     </tr>`;
   }).join('');
@@ -347,6 +370,11 @@ document.addEventListener('change', (e) => {
   const f = e.target.dataset.f;
   if (f === 'checked') r.checked = e.target.checked;
   else if (f === 'total_with_vat') r.draft.total_with_vat = e.target.value === '' ? null : Number(e.target.value);
+  else if (f === 'paid') {
+    r.draft.paid = e.target.value === 'yes' ? true : e.target.value === 'no' ? false : null;
+    if (r.draft.paid && !r.draft.payment_date) r.draft.payment_date = new Date().toISOString().slice(0, 10);
+    render();
+  }
   else r.draft[f] = e.target.value || null;
 });
 document.addEventListener('click', (e) => {

@@ -96,6 +96,16 @@ table.bulk img.thumb { width: 56px; height: 56px; object-fit: cover; border-radi
 .kind { min-height: 44px; border-radius: var(--radius); background: #fff; border: 2px solid var(--line); font-size: 15px; font-weight: 600; color: var(--fg); }
 .kind.on { border-color: var(--primary); color: var(--primary); background: #e3f2f7; }
 
+.paidbox { background: #fff7db; border: 2px solid var(--accent, #FABE11); border-radius: var(--radius); padding: 10px; margin-bottom: 10px; }
+.paidbox.need { animation: pulse 1s 2; }
+.paidq { margin: 0 0 8px; font-weight: 700; }
+.paid { min-height: 44px; border-radius: var(--radius); background: #fff; border: 2px solid var(--line); font-size: 15px; font-weight: 600; color: var(--fg); }
+.paid.on { border-color: var(--primary); background: var(--primary); color: #fff; }
+.paidbox label { display: block; margin-top: 8px; }
+@keyframes pulse { 50% { transform: scale(1.03); } }
+select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
+.paidbox.ask .paidq::after { content: " Vyberte, prosím."; color: #b45309; }
+
 </style>
 </head>
 <body data-app-url="<?= appUrl ?>">
@@ -147,6 +157,14 @@ table.bulk img.thumb { width: 56px; height: 56px; object-fit: cover; border-radi
       <button class="kind" data-kind="faktura">📄 Prijatá faktúra</button>
       <button class="kind" data-kind="vydavok">🧾 Bloček → výdavok</button>
     </div>
+    <div id="paidBox" class="paidbox" hidden>
+      <p class="paidq">Je faktúra zaplatená?</p>
+      <div class="kinds">
+        <button class="paid" data-paid="yes">✅ Áno, zaplatená</button>
+        <button class="paid" data-paid="no">⏳ Nie, nezaplatená</button>
+      </div>
+      <label id="paidDateRow" hidden>Dátum úhrady<input id="ePaidDate" type="date"></label>
+    </div>
     <div class="cats" id="cats">
       <button class="cat" data-cat="material">🧱<br>Materiál</button>
       <button class="cat" data-cat="rezia">🏢<br>Réžia</button>
@@ -169,6 +187,16 @@ table.bulk img.thumb { width: 56px; height: 56px; object-fit: cover; border-radi
       <label>Suma s DPH (€)<input id="eTotal" type="number" inputmode="decimal" step="0.01"></label>
       <label>Dátum<input id="eDate" type="date"></label>
       <label>Dodávateľ<input id="eSupplier"></label>
+      <label>IČO<input id="eIco" inputmode="numeric"></label>
+      <label>DIČ<input id="eDic"></label>
+      <label>IČ DPH<input id="eIcDph"></label>
+      <label>Číslo faktúry<input id="eNumber"></label>
+      <label>Variabilný symbol<input id="eVs"></label>
+      <label>Dátum zdaniteľného plnenia<input id="eTaxDate" type="date"></label>
+      <label>Splatnosť<input id="eDue" type="date"></label>
+      <label>Suma bez DPH (€)<input id="eBase" type="number" inputmode="decimal" step="0.01"></label>
+      <label>DPH (€)<input id="eVat" type="number" inputmode="decimal" step="0.01"></label>
+      <p id="eItems" class="muted"></p>
       <label>Poznámka<input id="eNote"></label>
     </details>
     <button id="cancelBtn" class="btn ghost">Zahodiť doklad</button>
@@ -463,6 +491,17 @@ function renderAssign() {
   $('#eDate').value = d.issue_date || '';
   $('#eSupplier').value = d.supplier_name || '';
   $('#eNote').value = d.note || '';
+  const fa = d.target === 'faktura';
+  $('#paidBox').hidden = !fa;
+  $('#paidBox').classList.toggle('ask', fa && typeof d.paid !== 'boolean');
+  document.querySelectorAll('.paid').forEach((b) => b.classList.toggle('on', (b.dataset.paid === 'yes' && d.paid === true) || (b.dataset.paid === 'no' && d.paid === false)));
+  $('#paidDateRow').hidden = d.paid !== true;
+  $('#ePaidDate').value = d.payment_date || '';
+  $('#eIco').value = d.supplier_ico || ''; $('#eDic').value = d.supplier_dic || ''; $('#eIcDph').value = d.supplier_ic_dph || '';
+  $('#eNumber').value = d.document_number || ''; $('#eVs').value = d.variable_symbol || '';
+  $('#eTaxDate').value = d.taxable_date || ''; $('#eDue').value = d.due_date || '';
+  $('#eBase').value = d.total_without_vat ?? ''; $('#eVat').value = d.vat_amount ?? '';
+  $('#eItems').textContent = (d.items || []).length ? `Položky (${d.items.length}): ` + d.items.map((i) => `${i.name} ${i.quantity} ${i.unit || ''} × ${i.unit_price} €`).join('; ') : '';
   $('#otherPanel').hidden = true;
   $('#voiceText').textContent = d.reason ? `💡 ${d.reason}` : '';
 }
@@ -487,6 +526,17 @@ function setupAssign() {
   bind('#eDate', 'issue_date', (v) => v || null);
   bind('#eSupplier', 'supplier_name');
   bind('#eNote', 'note');
+  bind('#eIco', 'supplier_ico'); bind('#eDic', 'supplier_dic'); bind('#eIcDph', 'supplier_ic_dph');
+  bind('#eNumber', 'document_number'); bind('#eVs', 'variable_symbol');
+  bind('#eTaxDate', 'taxable_date', (v) => v || null); bind('#eDue', 'due_date', (v) => v || null);
+  bind('#eBase', 'total_without_vat', (v) => (v === '' ? null : Number(v))); bind('#eVat', 'vat_amount', (v) => (v === '' ? null : Number(v)));
+  bind('#ePaidDate', 'payment_date', (v) => v || null);
+  document.querySelectorAll('.paid').forEach((b) => b.addEventListener('click', () => {
+    const d = state.current.draft;
+    d.paid = b.dataset.paid === 'yes';
+    if (d.paid && !d.payment_date) d.payment_date = new Date().toISOString().slice(0, 10);
+    renderAssign();
+  }));
 }
 
 // ---------- Hlas ----------
@@ -542,6 +592,13 @@ async function submit(orderId) {
   const cur = state.current;
   if (!cur) return;
   cur.draft.order_id = orderId;
+  if (cur.draft.target === 'faktura' && cur.draft.paid !== true && cur.draft.paid !== false) {
+    $('#paidBox').classList.remove('need'); void $('#paidBox').offsetWidth; $('#paidBox').classList.add('need');
+    $('#paidBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    say('Je faktúra zaplatená?');
+    return;
+  }
+  if (cur.draft.target === 'faktura' && cur.draft.paid === true && !cur.draft.payment_date) { $('#ePaidDate').focus(); say('Zadaj dátum úhrady'); return; }
   try {
     busy('Ukladám do FLOWii…');
     let r = await api('submit', { id: cur.id, draft: cur.draft });
