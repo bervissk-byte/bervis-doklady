@@ -251,7 +251,7 @@ select.need { border-color: #FABE11; box-shadow: 0 0 0 2px #FABE1166; }
       <label>Anthropic API kľúč <small>(nepovinné, namiesto Gemini)</small><input id="anthropicApiKey" type="password" autocomplete="off"></label>
       <button id="testAi" class="btn secondary" type="button">Otestovať rozpoznávanie</button>
       <label>Vlastné pravidlá zatrieďovania <small>(napr. „Tankovanie vždy réžia“, „Hornbach Senec = zákazka Novák“)</small><textarea id="rules" rows="3"></textarea></label>
-      <label>Faktúry zapisovať do FLOWii ako <select id="invoiceMode"><option value="vydavok">Výdavok so sumou a DPH (odporúčané)</option><option value="doklad">Prijatá faktúra (API FLOWii zatiaľ nezapíše sumu)</option></select></label>
+      <label>Faktúry zapisovať do FLOWii ako <select id="invoiceMode"><option value="doklad">Prijatá faktúra – Fakturácia (sumu FLOWii API zatiaľ neuloží)</option><option value="vydavok">Výdavok so sumou a DPH</option></select></label>
       <label>Firemné autá <small>(jedno na riadok: EČV a názov, napr. „AA054TI Toyota Proace MAX“; voliteľne „= ID podkategórie“)</small><textarea id="carMap" rows="3" placeholder="AA610XR Toyota Proace City Verso&#10;AA054TI Toyota Proace MAX = 487406&#10;AA062TI Toyota Corolla = 487404"></textarea></label>
     </fieldset>
     <fieldset>
@@ -668,7 +668,7 @@ async function loadSettings() {
     $('#geminiModel').value = s.geminiModel || '';
     $('#rules').value = s.rules || '';
     $('#carMap').value = s.carMap || '';
-    $('#invoiceMode').value = s.invoiceMode || 'vydavok';
+    $('#invoiceMode').value = s.invoiceMode || 'doklad';
     $('#apiUrlSetting').value = getApiUrl();
     $('#apiUrlSettingRow').hidden = IN_GAS;
     state.categoryMap = s.categoryMap || {};

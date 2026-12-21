@@ -292,7 +292,7 @@ async function loadSettings() {
     $('#geminiModel').value = s.geminiModel || '';
     $('#rules').value = s.rules || '';
     $('#carMap').value = s.carMap || '';
-    $('#invoiceMode').value = s.invoiceMode || 'vydavok';
+    $('#invoiceMode').value = s.invoiceMode || 'doklad';
     $('#apiUrlSetting').value = getApiUrl();
     $('#apiUrlSettingRow').hidden = IN_GAS;
     state.categoryMap = s.categoryMap || {};

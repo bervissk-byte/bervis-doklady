@@ -135,7 +135,7 @@ function publicCfg_(c) {
   out.geminiModel = c.geminiModel || '';
   out.rules = c.rules || '';
   out.carMap = c.carMap || DEFAULT_CARS;
-  out.invoiceMode = c.invoiceMode || 'vydavok';
+  out.invoiceMode = c.invoiceMode || 'doklad';
   out.categoryMap = c.categoryMap || {};
   return out;
 }
@@ -983,8 +983,8 @@ function submit_(p) {
   } finally { lock.releaseLock(); }
 
   var target = d.target || (d.doc_type === 'faktura' ? 'faktura' : 'vydavok');
-  // FLOWii API pri prijatej faktúre (typ 7) zahadzuje položky a sumu → predvolene sa faktúra zapisuje ako výdavok so sumou a DPH
-  var invoiceAsDoc = target === 'faktura' && cfg_().invoiceMode === 'doklad';
+  // Faktúry idú do Fakturácie (prijatá faktúra); voliteľne ako výdavok (API FLOWii pri type 7 neukladá sumu)
+  var invoiceAsDoc = target === 'faktura' && cfg_().invoiceMode !== 'vydavok';
   var flowiiId, extra = {};
   try {
     if (target === 'faktura' && !invoiceAsDoc) {
@@ -1038,19 +1038,23 @@ function submit_(p) {
         items: invoiceItems_(d, total, base), serialNr: d.document_number || null,
       });
       flowiiId = inv.id; extra.serial = inv.serial;
-      if (d.paid === true && flowiiId) {
+      // Kontrola sumy: API FLOWii pri prijatej faktúre zatiaľ neukladá položky → bez sumy nezapisujeme ani úhradu
+      var amountOk = true;
+      if (partnerId && total) {
+        var check = f.partnerInvoices(partnerId).filter(function (a) { return Math.abs(Number(a['taxed-gross-amount']) - total) < 0.01; });
+        if (!check.length) {
+          amountOk = false;
+          extra.amountWarning = 'Prijatá faktúra je vo FLOWii (Fakturácia → Prijaté faktúry), ale FLOWii cez API neuložil sumu. Doplňte vo FLOWii položku ' + total.toFixed(2).replace('.', ',') + ' € s DPH' + (d.paid === true ? ' a úhradu ' + (d.payment_date || '') : '') + '.';
+        }
+      }
+      if (d.paid === true && flowiiId && amountOk) {
         try {
           extra.paymentId = f.createExpense({
             date: d.payment_date || d.issue_date, paymentDate: d.payment_date || d.issue_date, paid: true,
             amount: base, taxedAmount: total, vatRate: rate, purpose: ('Úhrada faktúry ' + (d.document_number || '') + ' ' + (d.supplier_name || '')).trim().slice(0, 250),
-            note: 'Zapísané aplikáciou Doklady', categoryId: catId, orderId: orderId, currencyId: l.currencyId, invoiceId: flowiiId,
+            note: 'Zapísané aplikáciou Doklady', categoryId: catId, orderId: orderId, currencyId: l.currencyId, invoiceId: flowiiId, partnerId: partnerId,
           });
         } catch (e) { extra.paymentError = 'Faktúra je zapísaná, ale úhradu sa nepodarilo zapísať: ' + e.message; }
-      }
-      // Kontrola: FLOWii občas položku neprijme a faktúra má 0 €
-      if (partnerId && total) {
-        var check = f.partnerInvoices(partnerId).filter(function (a) { return Math.abs(Number(a['taxed-gross-amount']) - total) < 0.01; });
-        if (!check.length) extra.amountWarning = 'Pozor: FLOWii faktúru vytvoril, ale suma sa v nej neukazuje. Skontrolujte ju vo FLOWii (Prijaté faktúry).';
       }
     } else {
       var icoB = d.supplier_ico ? String(d.supplier_ico).replace(/\s+/g, '') : null, partnerB = null;
