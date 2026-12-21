@@ -349,7 +349,83 @@ function flowii_() {
     return r && r.data && r.data.id ? String(r.data.id) : null;
   }
 
-  return { request: request, companies: companies, companyId: companyId, orders: orders, expenseCategories: expenseCategories, currencyId: currencyId, createExpense: createExpense };
+
+  // ---- Prijatá faktúra (documents type 7)
+  function companyDataId() {
+    var c2 = cfg_();
+    if (c2.flowiiCompanyDataId) return c2.flowiiCompanyDataId;
+    var r = request('GET', '/companydata');
+    var list = (r && r.data) || [];
+    var pick = list.filter(function (x) { return /bervis/i.test((x.attributes || {}).name || ''); })[0] || list[0];
+    if (!pick) return null;
+    PropertiesService.getScriptProperties().setProperty('flowiiCompanyDataId', String(pick.id));
+    return String(pick.id);
+  }
+
+  function documentCategories() {
+    var r = request('GET', '/documentcategories', { query: { documentType: 7 } });
+    return ((r && r.data) || []).filter(function (x) { return !(x.relationships && x.relationships.parent && x.relationships.parent.data); })
+      .map(function (x) { return { id: String(x.id), name: (x.attributes || {}).name || '' }; });
+  }
+
+  function numberingSequence(cdId) {
+    try {
+      var r = request('GET', '/numberingsequences/documents', { query: { documentType: 7, companyDataId: cdId } });
+      var d = (r && r.data) || [];
+      return d.length ? String(d[0].id) : null;
+    } catch (e) { return null; }
+  }
+
+  function findPartner(ico, name) {
+    var tries = [ico, name].filter(Boolean);
+    for (var i = 0; i < tries.length; i++) {
+      var r = request('GET', '/partners', { query: { 'filter[search-text]': tries[i], 'page[number]': 0 } });
+      var d = (r && r.data) || [];
+      if (d.length === 1 || (d.length && i === 0)) return String(d[0].id);
+      var nn = norm_(name).replace(/[^a-z0-9]/g, '');
+      for (var j = 0; j < d.length; j++) if (norm_((d[j].attributes || {}).name).replace(/[^a-z0-9]/g, '') === nn) return String(d[j].id);
+    }
+    return null;
+  }
+
+  function createPartner(x) {
+    var attrs = { name: x.name, type: 1 };
+    if (x.ico) attrs.ico = x.ico;
+    if (x.dic) attrs.dic = x.dic;
+    if (x.icDph) attrs['ic-dph'] = x.icDph;
+    var r = request('POST', '/partners', { body: { data: { type: 'partner', attributes: attrs } } });
+    return r && r.data && r.data.id ? String(r.data.id) : null;
+  }
+
+  function partnerInvoices(partnerId) {
+    try {
+      var r = request('GET', '/partners/' + partnerId + '/documents', { query: { 'page[number]': 0 } });
+      return ((r && r.data) || []).filter(function (x) { return String((x.attributes || {}).type) === '7'; }).map(function (x) { return x.attributes || {}; });
+    } catch (e) { return []; }
+  }
+
+  function createInvoice(x) {
+    var day = function (d) { return d ? d + 'T00:00:00' : undefined; };
+    var attributes = {
+      type: 7,
+      'issue-date': day(x.issueDate), 'delivery-date': day(x.deliveryDate || x.issueDate), maturity: day(x.dueDate || x.issueDate),
+      'variable-symbol': x.variableSymbol || undefined,
+    };
+    Object.keys(attributes).forEach(function (k) { if (attributes[k] === undefined) delete attributes[k]; });
+    var rel = {};
+    if (x.currencyId) rel.currency = { data: { type: 'currency', id: String(x.currencyId) } };
+    if (x.companyDataId) rel['company-data'] = { data: { type: 'company-data', id: String(x.companyDataId) } };
+    if (x.numberingId) rel['numbering-sequence'] = { data: { type: 'numbering-sequence', id: String(x.numberingId) } };
+    if (x.partnerId) rel.partner = { data: { type: 'partner', id: String(x.partnerId) } };
+    if (x.categoryId) rel.category = { data: { type: 'document-category', id: String(x.categoryId) } };
+    rel.items = { data: [{ type: 'item', attributes: { name: x.itemName, quantity: 1, 'unit-price': x.amount, 'unit-price-type': x.priceWithVat ? 0 : 1, 'vat-rate': x.vatRate != null ? x.vatRate : 23 } }] };
+    if (x.orderId) rel['order-allocations'] = { data: [{ type: 'order-allocation', attributes: { proportion: 100 }, relationships: { order: { data: { type: 'order', id: String(x.orderId) } } } }] };
+    var r = request('POST', '/documents', { body: { data: { type: 'document', attributes: attributes, relationships: rel } } });
+    return { id: r && r.data && r.data.id ? String(r.data.id) : null, serial: r && r.data && r.data.attributes ? r.data.attributes['serial-nr'] : null };
+  }
+
+  return { request: request, companies: companies, companyId: companyId, orders: orders, expenseCategories: expenseCategories, currencyId: currencyId, createExpense: createExpense,
+    companyDataId: companyDataId, documentCategories: documentCategories, numberingSequence: numberingSequence, findPartner: findPartner, createPartner: createPartner, partnerInvoices: partnerInvoices, createInvoice: createInvoice };
 }
 
 function lookups_(force) {
@@ -368,6 +444,20 @@ function lookups_(force) {
 }
 
 function norm_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+
+function docCategoryId_(key, f) {
+  var props = PropertiesService.getScriptProperties();
+  var map = {};
+  try { map = JSON.parse(props.getProperty('docCategoryMap') || '{}'); } catch (e) {}
+  if (map[key]) return map[key];
+  var pattern = { material: /materi/, rezia: /rezi/, mzdy: /mzd|vypla/ }[key];
+  var list = f.documentCategories();
+  list.forEach(function (c) {
+    ['material', 'rezia', 'mzdy'].forEach(function (k) { var pt = { material: /materi/, rezia: /rezi/, mzdy: /mzd|vypla/ }[k]; if (!map[k] && pt.test(norm_(c.name))) map[k] = c.id; });
+  });
+  props.setProperty('docCategoryMap', JSON.stringify(map));
+  return map[key] || null;
+}
 
 function categoryId_(key, categories) {
   var c = cfg_();
@@ -566,12 +656,14 @@ var VOICE_SCHEMA = {
   required: ['category', 'order_id', 'total_with_vat', 'note', 'action', 'reply'],
 };
 
-var SYSTEM_PROMPT = 'Si účtovný asistent slovenskej stavebnej firmy (zatepľovanie domov). Z fotky alebo skenu daňového dokladu vyčítaš údaje a zatriedíš výdavok.\n' +
-  'Kategórie:\n' +
-  '- material: materiál a tovar spotrebovaný na zákazkách (polystyrén, minerálna vlna, lepidlá, omietky, hmoždinky, sieťky, stavebniny, farby, spojovací materiál...)\n' +
-  '- rezia: prevádzkové náklady firmy (palivo, servis áut, telefón, internet, nájom, energie, kancelária, softvér, poistenie, náradie, stravovanie, poplatky)\n' +
-  '- mzdy: výplaty, výplatné pásky, odvody do poisťovní, dohody, cestovné náhrady zamestnancov\n' +
-  'Zákazku priraď len vtedy, keď to z dokladu alebo z doterajších rozhodnutí rozumne vyplýva (adresa dodania, meno klienta, poznámka, rovnaký dodávateľ ako predtým). Inak order_id = null.\n' +
+var SYSTEM_PROMPT = 'Si účtovný asistent slovenskej stavebnej firmy BERVIS (zatepľovanie domov). Z fotky alebo skenu daňového dokladu vyčítaš údaje a zatriedíš náklad.\n' +
+  'doc_type: faktura = faktúra od dodávateľa (má číslo faktúry, splatnosť, IČO, často VS a bankový účet); blocek = pokladničný doklad, eKasa bloček, potvrdenie o platbe v hotovosti alebo kartou; mzdy = výplatná páska alebo odvody; ine = iné.\n' +
+  'Kategórie (pravidlá firmy):\n' +
+  '- mzdy: platba IBA za prácu – faktúry subdodávateľov za prácu/montáž zateplenia, odvody do poisťovní, výplaty a hotovostné platby brigádnikom.\n' +
+  '- material: všetok materiál (izolanty, polystyrén, minerálna vlna, kotvy, hmoždinky, lepidlá, omietky, sieťky, stavebniny, farby) a tiež dodávatelia lešenia – prenájom a montáž lešenia.\n' +
+  '- rezia: všetko ostatné – leasingy, telefóny, internet, právne a marketingové služby, tonery, papier, kopírovanie, PHM a servis áut, poštovné, živnostenské a iné poplatky, kancelária, softvér, poistenie.\n' +
+  'Ak faktúra obsahuje prácu aj materiál, rozhodni podľa väčšej časti sumy. Do reason napíš krátko prečo.\n' +
+  'Zákazku priraď len vtedy, keď to z dokladu alebo z doterajších rozhodnutí rozumne vyplýva (adresa stavby, meno klienta, poznámka, rovnaký dodávateľ ako predtým). Inak order_id = null.\n' +
   'Dátumy vráť ako YYYY-MM-DD. Sumy ako čísla s bodkou. Ak údaj nevidno, daj null. Nevymýšľaj si.';
 
 function ordersText_(orders) {
@@ -709,14 +801,38 @@ function submit_(p) {
     updateHistory_(p.id, { status: 'odosiela_sa' });
   } finally { lock.releaseLock(); }
 
-  var flowiiId;
+  var target = d.target || (d.doc_type === 'faktura' ? 'faktura' : 'vydavok');
+  var flowiiId, extra = {};
   try {
-    flowiiId = f.createExpense({
-      date: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'),
-      dueDate: d.due_date, paid: d.doc_type === 'blocek' || d.paid,
-      amount: base, taxedAmount: total, vatRate: rate, purpose: purpose, note: note,
-      categoryId: catId, orderId: orderId, currencyId: l.currencyId,
-    });
+    if (target === 'faktura') {
+      var ico = d.supplier_ico ? String(d.supplier_ico).replace(/\s+/g, '') : null;
+      var partnerId = d.supplier_name || ico ? f.findPartner(ico, d.supplier_name) : null;
+      if (partnerId && !p.allowDuplicate && total != null) {
+        var same = f.partnerInvoices(partnerId).filter(function (a) { return Math.abs(Number(a['taxed-gross-amount']) - total) < 0.01; });
+        if (same.length) {
+          updateHistory_(p.id, { status: 'rozpracovane' });
+          return { ok: false, needConfirm: true, message: 'Od dodávateľa ' + (d.supplier_name || '') + ' už vo FLOWii je prijatá faktúra na ' + total.toFixed(2) + ' € (č. ' + (same[0]['serial-nr'] || '?') + '). Zapísať aj tak?' };
+        }
+      }
+      if (!partnerId && (d.supplier_name || ico)) { partnerId = f.createPartner({ name: d.supplier_name || ('IČO ' + ico), ico: ico }); extra.partnerCreated = true; }
+      var cdId = f.companyDataId();
+      var inv = f.createInvoice({
+        issueDate: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'), dueDate: d.due_date,
+        variableSymbol: d.variable_symbol || d.document_number || null,
+        currencyId: l.currencyId, companyDataId: cdId, numberingId: cdId ? f.numberingSequence(cdId) : null, partnerId: partnerId,
+        categoryId: docCategoryId_(d.category, f), orderId: orderId,
+        itemName: ([d.description, d.document_number ? 'faktúra č. ' + d.document_number : null].filter(Boolean).join(', ') || 'Prijatá faktúra').slice(0, 200),
+        amount: total != null ? total : base, priceWithVat: total != null, vatRate: rate,
+      });
+      flowiiId = inv.id; extra.serial = inv.serial;
+    } else {
+      flowiiId = f.createExpense({
+        date: d.issue_date || Utilities.formatDate(new Date(), 'Europe/Bratislava', 'yyyy-MM-dd'),
+        dueDate: d.due_date, paid: d.doc_type === 'blocek' || d.paid,
+        amount: base, taxedAmount: total, vatRate: rate, purpose: purpose, note: note,
+        categoryId: catId, orderId: orderId, currencyId: l.currencyId,
+      });
+    }
   } catch (e) {
     updateHistory_(p.id, { status: 'rozpracovane' });
     throw e;
@@ -731,9 +847,9 @@ function submit_(p) {
 
   updateHistory_(p.id, {
     status: 'odoslane', sentAt: new Date().toISOString(), flowiiId: flowiiId, driveUrl: driveUrl, drivePath: drivePath, fileError: fileError,
-    final: d, supplier: d.supplier_name, category: d.category, orderId: orderId, orderName: order ? order.name : null, description: d.description, total: total, issueDate: d.issue_date || null, categoryMissing: !catId,
+    final: d, kind: target, supplier: d.supplier_name, category: d.category, orderId: orderId, orderName: order ? order.name : null, description: d.description, total: total, issueDate: d.issue_date || null, categoryMissing: !catId,
   });
-  return { ok: true, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: !catId, orderName: order ? order.name : null };
+  return { ok: true, kind: target, serial: extra.serial || null, partnerCreated: !!extra.partnerCreated, flowiiId: flowiiId, archivePath: drivePath, driveUrl: driveUrl, fileError: fileError, categoryMissing: target === 'vydavok' && !catId, orderName: order ? order.name : null };
 }
 
 // ---------------------------------------------------------------- Google Drive

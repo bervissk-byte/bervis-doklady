@@ -75,9 +75,13 @@ async function sendChecked() {
   for (const r of todo) {
     try {
       r.status = 'sending'; r.msg = 'odosielam…'; render();
-      const res = await api('submit', { id: r.id, draft: { ...r.draft, order_id: r.draft.order_id || 'none' } });
+      let res = await api('submit', { id: r.id, draft: { ...r.draft, order_id: r.draft.order_id || 'none' } });
+      if (res && res.needConfirm) {
+        if (!confirm(res.message)) { r.status = 'ready'; r.msg = 'preskočené (možná duplicita)'; render(); continue; }
+        res = await api('submit', { id: r.id, draft: { ...r.draft, order_id: r.draft.order_id || 'none' }, allowDuplicate: true });
+      }
       r.status = 'sent'; r.checked = false;
-      r.msg = 'vo FLOWii' + (res.categoryMissing ? ' (chýba kategória)' : '') + (res.fileError ? ' (fotka neuložená)' : '');
+      r.msg = (res.kind === 'faktura' ? 'prijatá faktúra' : 'výdavok') + ' vo FLOWii' + (res.categoryMissing ? ' (chýba kategória)' : '') + (res.fileError ? ' (fotka neuložená)' : '');
     } catch (e) { r.status = 'ready'; r.msg = 'chyba: ' + e.message; }
     render();
   }

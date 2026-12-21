@@ -113,6 +113,8 @@ function renderAssign() {
   $('#sTotal').textContent = money(d.total_with_vat);
   $('#sDate').textContent = d.issue_date ? date(d.issue_date) : '';
   $('#sDesc').textContent = d.description || '';
+  if (!d.target) d.target = d.doc_type === 'faktura' ? 'faktura' : 'vydavok';
+  document.querySelectorAll('.kind').forEach((b) => b.classList.toggle('on', b.dataset.kind === d.target));
   document.querySelectorAll('.cat').forEach((b) => b.classList.toggle('on', b.dataset.cat === d.category));
   const cands = (d.order_candidates || []).map((id) => state.orders.find((o) => o.id === id)).filter(Boolean);
   $('#candidates').innerHTML = cands.map((o, i) => `
@@ -138,6 +140,7 @@ function renderOther(filter = '') {
 
 function setupAssign() {
   document.querySelectorAll('.cat').forEach((b) => b.addEventListener('click', () => { state.current.draft.category = b.dataset.cat; renderAssign(); }));
+  document.querySelectorAll('.kind').forEach((b) => b.addEventListener('click', () => { state.current.draft.target = b.dataset.kind; renderAssign(); }));
   $('#noOrderBtn').addEventListener('click', () => submit('none'));
   $('#otherBtn').addEventListener('click', () => { $('#otherPanel').hidden = false; renderOther(); $('#orderFilter').focus(); });
   $('#orderFilter').addEventListener('input', (e) => renderOther(e.target.value));
@@ -205,10 +208,16 @@ async function submit(orderId) {
   cur.draft.order_id = orderId;
   try {
     busy('Ukladám do FLOWii…');
-    const r = await api('submit', { id: cur.id, draft: cur.draft });
+    let r = await api('submit', { id: cur.id, draft: cur.draft });
+    if (r && r.needConfirm) {
+      if (!confirm(r.message)) { show('assign'); return; }
+      r = await api('submit', { id: cur.id, draft: cur.draft, allowDuplicate: true });
+    }
     const d = cur.draft;
-    $('#doneText').innerHTML = `${esc(d.supplier_name || 'Doklad')} · <b>${money(d.total_with_vat)}</b><br>${esc(CAT[d.category] || '')}${r.orderName ? ` → ${esc(r.orderName)}` : ' · bez zákazky'}`;
+    $('#doneText').innerHTML = `${r.kind === 'faktura' ? 'Prijatá faktúra' : 'Výdavok'}: ${esc(d.supplier_name || 'Doklad')} · <b>${money(d.total_with_vat)}</b><br>${esc(CAT[d.category] || '')}${r.orderName ? ` → ${esc(r.orderName)}` : ' · bez zákazky'}`;
     const warns = [];
+    if (r.duplicateWarning) warns.push(r.duplicateWarning);
+    if (r.partnerCreated) warns.push('Dodávateľ ' + (d.supplier_name || '') + ' bol vo FLOWii nový – založil som ho.');
     if (r.categoryMissing) warns.push('Kategória sa vo FLOWii nenašla – nastavte ju v Nastaveniach.');
     if (r.fileError) warns.push('Fotku sa nepodarilo uložiť: ' + r.fileError + ' (zostala v Google Drive v priečinku Doklady/_rozpracovane).');
     $('#doneWarn').textContent = warns.join(' ');
